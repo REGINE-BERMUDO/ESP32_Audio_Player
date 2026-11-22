@@ -32,6 +32,7 @@ static const char *TAG = "mp3_player";
 #define HTTP_READ_AHEAD_BYTES (24 * 1024)  /* Leave internal RAM for Wi-Fi and TLS. */
 #define READ_CHUNK_BYTES     4096
 #define HTTP_TIMEOUT_MS      5000
+#define HTTP_RETRY_DELAY_MS  250
 #define MP3_IN_BYTES         8192          /* decoder input window */
 #define MAX_PCM_FRAMES       1152          /* samples per channel in one MPEG-1 layer 3 frame */
 
@@ -452,6 +453,14 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     c->fd = -1;
     if (use_https) {
         esp_err_t err = open_https(c, location, offset, etag);
+        if (err == ESP_ERR_HTTP_CONNECT) {
+            /* A failed connection may leave transport state inside the client. */
+            esp_http_client_cleanup(c->http);
+            c->http = NULL;
+            ESP_LOGW(TAG, "HTTPS connection failed; retrying once");
+            vTaskDelay(pdMS_TO_TICKS(HTTP_RETRY_DELAY_MS));
+            err = open_https(c, location, offset, etag);
+        }
         if (err != ESP_OK) {
             ctx_free(c);
             return err;
