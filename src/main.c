@@ -1,53 +1,32 @@
-#include "sd_card.h"
-#include "mp3_player.h"
 #include "esp_log.h"
-#include "freertos/FreeRTOS.h"
-#include "freertos/task.h"
-#include "oled_display.h"
+#include "mp3_player.h"
+#include "wifi_connection.h"
 
-const char *TAG = "Main";
+#if __has_include("wifi_credentials.h")
+#include "wifi_credentials.h"
+#else
+#include "wifi_credentials.example.h"
+#endif
 
-void app_main() {
+#define DEMO_URL "https://xavieryyyyyy.github.io/pocket-player-demo/demo.mp3"
+#define STARTUP_VOLUME 20
 
-    ESP_ERROR_CHECK(oled_display_init());
-    ESP_ERROR_CHECK(oled_display_show_test_pattern());
+static const char *TAG = "Main";
 
-    esp_err_t err = sd_card_init();
-    if(err != ESP_OK)
-    {
-        ESP_LOGE(TAG, "SD-Card Initialization Failed");
+void app_main(void)
+{
+    esp_err_t err = wifi_connection_connect(POCKET_WIFI_SSID, POCKET_WIFI_PASSWORD);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Wi-Fi connection failed: %s", esp_err_to_name(err));
         return;
     }
 
-    sd_card_test_file();
-
-    ESP_ERROR_CHECK(mp3_player_init(GPIO_NUM_27, GPIO_NUM_25, GPIO_NUM_26));  // BCLK, WS, DOUT
-    mp3_player_set_volume(20);
-
-    mp3_player_start("/sdcard/Music/As the World Caves In.mp3");
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-    mp3_player_stop();
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-
-    mp3_player_start("/sdcard/Music/She's Gone.mp3");
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-    mp3_player_stop();
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-
-    mp3_player_start("/sdcard/Music/Lonely Is The Night.mp3");
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-    mp3_player_stop();
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-
-    mp3_player_start("/sdcard/Music/Feeling Good.mp3");
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-    mp3_player_stop();
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-
-    mp3_player_start("/sdcard/Music/Die With A Smile.mp3");
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-    mp3_player_stop();
-    while(mp3_player_is_playing()) vTaskDelay(pdMS_TO_TICKS(100));
-
-   ESP_LOGI(TAG, "Music Finished"); 
+    err = mp3_player_init(GPIO_NUM_27, GPIO_NUM_25, GPIO_NUM_26);  /* BCLK, WS, DOUT */
+    if (err == ESP_OK) {
+        mp3_player_set_volume(STARTUP_VOLUME);
+        err = mp3_player_start_url(DEMO_URL);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Cloud playback could not start: %s", esp_err_to_name(err));
+    }
 }

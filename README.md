@@ -1,5 +1,17 @@
 # Description
 
+This branch starts one cloud-hosted MP3 at 20% volume after Wi-Fi connects.
+
+## Cloud playback test
+
+1. Copy `include/wifi_credentials.example.h` to `include/wifi_credentials.h`.
+2. Set the network name and password in the copy. Use a 2.4 GHz network or hotspot.
+   Git ignores the copy.
+3. Run `pio run -e esp32dev -t clean` after creating the credentials file for the first time.
+4. With the SD adapter disconnected, upload with `pio run -e esp32dev -t upload`, then run
+   `pio device monitor -b 115200`. Look for `Wi-Fi connected` and `HTTPS stream accepted (HTTP 200)`,
+   then listen for the track through the amplifier.
+
 # Pin(s) Diagram
 
 <div align="center">

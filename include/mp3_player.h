@@ -20,6 +20,9 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout);
  * two background tasks (SD reader on core 0, decoder + I2S on core 1). */
 esp_err_t mp3_player_start(const char *path);
 
+/* Open an HTTPS MP3 stream, then decode it in the existing playback tasks. */
+esp_err_t mp3_player_start_url(const char *url);
+
 void mp3_player_stop();
 bool mp3_player_is_playing();
 void mp3_player_set_volume(int percent);   /* 0..100 */

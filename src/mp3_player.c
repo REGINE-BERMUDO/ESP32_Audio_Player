@@ -7,7 +7,9 @@
 
 #include "driver/i2s_std.h"
 #include "esp_check.h"
+#include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
+#include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -24,8 +26,10 @@
 static const char *TAG = "mp3_player";
 
 /* ---------------------------- tunables ---------------------------- */
-#define READ_AHEAD_BYTES     (64 * 1024)   /* compressed data buffered between SD and decoder */
-#define READ_CHUNK_BYTES     4096          /* one SD read; multiple of the 512 B sector size */
+#define FILE_READ_AHEAD_BYTES (64 * 1024)
+#define HTTP_READ_AHEAD_BYTES (24 * 1024)  /* Leave internal RAM for Wi-Fi and TLS. */
+#define READ_CHUNK_BYTES     4096
+#define HTTP_TIMEOUT_MS      5000
 #define MP3_IN_BYTES         8192          /* decoder input window */
 #define MAX_PCM_FRAMES       1152          /* samples per channel in one MPEG-1 layer 3 frame */
 
@@ -46,10 +50,11 @@ static const char *TAG = "mp3_player";
 
 typedef struct {
     int                  fd;
+    esp_http_client_handle_t http;
     StreamBufferHandle_t sb;
     SemaphoreHandle_t    reader_done;
-    uint8_t             *chunk;       /* DMA-capable bounce buffer for SD reads */
-    volatile bool        eof;         /* reader hit end of file (set after the last byte is queued) */
+    uint8_t             *chunk;       /* DMA-capable when reading from SD */
+    volatile bool        eof;         /* reader will produce no more bytes */
     volatile bool        stop;        /* decoder tells the reader to quit */
 } play_ctx_t;
 
@@ -163,8 +168,20 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
 }
 
 /* ------------------------------------------------------------------ */
-/* SD reader task (core 0): file -> read-ahead stream buffer          */
+/* Reader task (core 0): file or HTTPS -> read-ahead stream buffer    */
 /* ------------------------------------------------------------------ */
+
+static int read_source(play_ctx_t *c)
+{
+    if (!c->http) {
+        return (int)read(c->fd, c->chunk, READ_CHUNK_BYTES);
+    }
+    int count = esp_http_client_read(c->http, (char *)c->chunk, READ_CHUNK_BYTES);
+    if (count == 0 && !esp_http_client_is_complete_data_received(c->http)) {
+        return -1;
+    }
+    return count;
+}
 
 static void reader_task(void *arg)
 {
@@ -172,14 +189,14 @@ static void reader_task(void *arg)
 
     while (!c->stop && !s_stop) {
         if (xStreamBufferSpacesAvailable(c->sb) >= READ_CHUNK_BYTES) {
-            ssize_t n = read(c->fd, c->chunk, READ_CHUNK_BYTES);
+            int n = read_source(c);
             if (n > 0) {
                 /* Space was checked above and only we add data, so this never blocks. */
                 xStreamBufferSend(c->sb, c->chunk, (size_t)n, 0);
                 continue;
             }
             if (n < 0) {
-                ESP_LOGE(TAG, "read() failed");
+                ESP_LOGE(TAG, "%s read failed (%d)", c->http ? "HTTPS" : "File", n);
             }
             c->eof = true;
             break;
@@ -329,6 +346,7 @@ out:
 
 static void ctx_free(play_ctx_t *c)
 {
+    if (c->http)      esp_http_client_cleanup(c->http);
     if (c->fd >= 0)   close(c->fd);
     if (c->chunk)     heap_caps_free(c->chunk);
     if (c->sb)        vStreamBufferDelete(c->sb);
@@ -364,7 +382,25 @@ static void decoder_task(void *arg)
 
 /* ------------------------------------------------------------------ */
 
-esp_err_t mp3_player_start(const char *path)
+static esp_err_t open_https(play_ctx_t *c, const char *url)
+{
+    esp_http_client_config_t config = {
+        .url = url,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .timeout_ms = HTTP_TIMEOUT_MS,
+    };
+    c->http = esp_http_client_init(&config);
+    ESP_RETURN_ON_FALSE(c->http, ESP_ERR_NO_MEM, TAG, "Create HTTPS client");
+    ESP_RETURN_ON_ERROR(esp_http_client_open(c->http, 0), TAG, "Open HTTPS stream");
+    int64_t length = esp_http_client_fetch_headers(c->http);
+    int status = esp_http_client_get_status_code(c->http);
+    ESP_RETURN_ON_FALSE(length >= 0 && status == 200, ESP_ERR_INVALID_RESPONSE,
+                        TAG, "HTTPS response %d (body length %lld)", status, (long long)length);
+    ESP_LOGI(TAG, "HTTPS stream accepted (HTTP %d)", status);
+    return ESP_OK;
+}
+
+static esp_err_t start_playback(const char *location, bool use_https)
 {
     if (!s_tx || !s_info_q) {
         return ESP_ERR_INVALID_STATE;
@@ -377,15 +413,26 @@ esp_err_t mp3_player_start(const char *path)
     if (!c) {
         return ESP_ERR_NO_MEM;
     }
-    c->fd = open(path, O_RDONLY);        /* read-only */
-    if (c->fd < 0) {
-        ESP_LOGE(TAG, "open(%s) failed", path);
-        free(c);
-        return ESP_ERR_NOT_FOUND;
+    c->fd = -1;
+    if (use_https) {
+        esp_err_t err = open_https(c, location);
+        if (err != ESP_OK) {
+            ctx_free(c);
+            return err;
+        }
+    } else {
+        c->fd = open(location, O_RDONLY);
+        if (c->fd < 0) {
+            ESP_LOGE(TAG, "open(%s) failed", location);
+            ctx_free(c);
+            return ESP_ERR_NOT_FOUND;
+        }
     }
 
-    c->chunk       = heap_caps_malloc(READ_CHUNK_BYTES, MALLOC_CAP_DMA);
-    c->sb          = xStreamBufferCreate(READ_AHEAD_BYTES, 1);
+    c->chunk       = use_https ? malloc(READ_CHUNK_BYTES)
+                               : heap_caps_malloc(READ_CHUNK_BYTES, MALLOC_CAP_DMA);
+    c->sb          = xStreamBufferCreate(use_https ? HTTP_READ_AHEAD_BYTES
+                                                  : FILE_READ_AHEAD_BYTES, 1);
     c->reader_done = xSemaphoreCreateBinary();
     if (!c->chunk || !c->sb || !c->reader_done) {
         ctx_free(c);
@@ -411,6 +458,19 @@ esp_err_t mp3_player_start(const char *path)
         return ESP_ERR_NO_MEM;
     }
 
-    ESP_LOGI(TAG, "playing %s", path);
+    ESP_LOGI(TAG, "playing %s", location);
     return ESP_OK;
+}
+
+esp_err_t mp3_player_start(const char *path)
+{
+    ESP_RETURN_ON_FALSE(path && path[0], ESP_ERR_INVALID_ARG, TAG, "Missing file path");
+    return start_playback(path, false);
+}
+
+esp_err_t mp3_player_start_url(const char *url)
+{
+    ESP_RETURN_ON_FALSE(url && strncmp(url, "https://", 8) == 0,
+                        ESP_ERR_INVALID_ARG, TAG, "An HTTPS URL is required");
+    return start_playback(url, true);
 }
