@@ -15,6 +15,11 @@ This branch starts one cloud-hosted MP3 at 20% volume after Wi-Fi connects.
 The current demo uses HTTP 206 to skip embedded metadata. If the hosted file changes,
 its version no longer matches and the server sends the new MP3 in full with HTTP 200.
 
+Double-click the middle button to switch between `CLOUD VOL` and `CLOUD TRK`.
+In volume mode, Left and Right adjust volume and a middle tap toggles mute.
+In track mode, a middle tap pauses or resumes the current stream. The elapsed
+timer pauses with the audio. Left and Right are reserved for playlist navigation.
+
 # Pin(s) Diagram
 
 <div align="center">

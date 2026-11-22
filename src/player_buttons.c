@@ -1,6 +1,7 @@
 #include "player_buttons.h"
 
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 
 #include "driver/gpio.h"
@@ -13,6 +14,7 @@
 #define DEBOUNCE_SAMPLES 3
 #define HOLD_DELAY_MS 350
 #define REPEAT_MS 80
+#define DOUBLE_CLICK_MS 300
 
 enum {
     BUTTON_LEFT,
@@ -32,6 +34,7 @@ typedef struct {
 
 static const char *TAG = "PlayerButtons";
 static TaskHandle_t s_task;
+static atomic_bool s_volume_mode = true;
 static button_t s_buttons[BUTTON_COUNT] = {
     [BUTTON_LEFT] = {.pin = GPIO_NUM_32},
     [BUTTON_MIDDLE] = {.pin = GPIO_NUM_33},
@@ -54,14 +57,14 @@ static bool new_press(button_t *button)
     return pressed;
 }
 
-static bool volume_step_due(button_t *button, unsigned index, TickType_t now)
+static bool volume_step_due(button_t *button, TickType_t now)
 {
     if (new_press(button)) {
         button->last_step = now;
         button->repeat_delay = pdMS_TO_TICKS(HOLD_DELAY_MS);
         return true;
     }
-    if (index == BUTTON_MIDDLE || !button->sampled_pressed || !button->stable_pressed ||
+    if (!button->sampled_pressed || !button->stable_pressed ||
         !button->repeat_delay || now - button->last_step < button->repeat_delay) {
         return false;
     }
@@ -70,7 +73,12 @@ static bool volume_step_due(button_t *button, unsigned index, TickType_t now)
     return true;
 }
 
-static void change_volume(unsigned button)
+bool player_buttons_volume_mode(void)
+{
+    return s_volume_mode;
+}
+
+static void volume_action(unsigned button)
 {
     mp3_volume_state_t previous = mp3_player_get_volume_state();
     if (button == BUTTON_MIDDLE) {
@@ -85,6 +93,39 @@ static void change_volume(unsigned button)
     }
 }
 
+static void middle_single_click(void)
+{
+    if (s_volume_mode) {
+        volume_action(BUTTON_MIDDLE);
+    } else {
+        bool paused = !mp3_player_is_paused();
+        if (mp3_player_set_paused(paused) == ESP_OK) {
+            ESP_LOGI(TAG, "Playback %s", paused ? "paused" : "resumed");
+        }
+    }
+}
+
+static void handle_middle(bool pressed, TickType_t now)
+{
+    static bool pending;
+    static TickType_t first_press;
+    if (pending && now - first_press >= pdMS_TO_TICKS(DOUBLE_CLICK_MS)) {
+        pending = false;
+        middle_single_click();
+    }
+    if (!pressed) {
+        return;
+    }
+    if (pending) {
+        pending = false;
+        s_volume_mode = !s_volume_mode;
+        ESP_LOGI(TAG, "Controls: %s", s_volume_mode ? "volume" : "playback");
+    } else {
+        pending = true;
+        first_press = now;
+    }
+}
+
 static void poll_buttons(void *arg)
 {
     (void)arg;
@@ -92,9 +133,18 @@ static void poll_buttons(void *arg)
 
     for (;;) {
         TickType_t now = xTaskGetTickCount();
+        handle_middle(new_press(&s_buttons[BUTTON_MIDDLE]), now);
         for (unsigned i = 0; i < BUTTON_COUNT; i++) {
-            if (volume_step_due(&s_buttons[i], i, now)) {
-                change_volume(i);
+            if (i == BUTTON_MIDDLE) {
+                continue;
+            }
+            button_t *button = &s_buttons[i];
+            if (!s_volume_mode) {
+                /* Track releases in playback mode so a held key cannot repeat on return. */
+                new_press(button);
+                button->repeat_delay = 0;
+            } else if (volume_step_due(button, now)) {
+                volume_action(i);
             }
         }
         xTaskDelayUntil(&wake, pdMS_TO_TICKS(POLL_MS));

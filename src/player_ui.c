@@ -10,6 +10,7 @@
 #include "lvgl.h"
 #include "mp3_player.h"
 #include "oled_display.h"
+#include "player_buttons.h"
 
 #define UI_WIDTH 128
 #define UI_HEIGHT 64
@@ -17,6 +18,7 @@
 
 static const char *TAG = "PlayerUI";
 static TaskHandle_t s_ui_task;
+static lv_obj_t *s_mode;
 static lv_obj_t *s_status;
 static lv_obj_t *s_elapsed;
 static lv_obj_t *s_volume;
@@ -81,6 +83,7 @@ static void update_now_playing(lv_timer_t *timer)
     (void)timer;
     mp3_info_t info;
     bool playing = mp3_player_is_playing();
+    bool paused = mp3_player_is_paused();
     bool have_info = mp3_player_get_info(&info);
     unsigned seconds = have_info ? info.elapsed_ms / 1000u : 0u;
 
@@ -90,7 +93,8 @@ static void update_now_playing(lv_timer_t *timer)
     mp3_volume_state_t volume = mp3_player_get_volume_state();
     snprintf(text, sizeof(text), "%s %d%%", volume.muted ? "MUTE" : "VOL", volume.percent);
     update_label(s_volume, text);
-    update_label(s_status, playing ? (have_info ? "PLAY" : "WAIT") : "IDLE");
+    update_label(s_mode, player_buttons_volume_mode() ? "CLOUD VOL" : "CLOUD TRK");
+    update_label(s_status, paused ? "PAUSE" : playing ? (have_info ? "PLAY" : "WAIT") : "IDLE");
 }
 
 esp_err_t player_ui_start(const char *title)
@@ -129,12 +133,12 @@ esp_err_t player_ui_start(const char *title)
         lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
     }
 
-    lv_obj_t *source = add_label(screen, "CLOUD", LV_ALIGN_TOP_LEFT, UI_MARGIN, 2);
+    s_mode = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 2);
     lv_obj_t *track = add_label(screen, title, LV_ALIGN_LEFT_MID, UI_MARGIN, 0);
     s_status = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 2);
     s_elapsed = add_label(screen, "", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, -2);
     s_volume = add_label(screen, "", LV_ALIGN_BOTTOM_RIGHT, -UI_MARGIN, -2);
-    if (!source || !track || !s_status || !s_elapsed || !s_volume) {
+    if (!s_mode || !track || !s_status || !s_elapsed || !s_volume) {
         goto cleanup;
     }
     lv_obj_set_size(track, UI_WIDTH - 2 * UI_MARGIN, 24);

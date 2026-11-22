@@ -47,7 +47,7 @@ static const char *TAG = "mp3_player";
 #define DMA_DESC_NUM         8             /* 8 x 480 frames = ~87 ms of audio at 44.1 kHz */
 #define DMA_FRAME_NUM        480
 
-#define INFO_PERIOD_FRAMES   20            /* publish track info about twice per second */
+#define PAUSE_POLL_MS        20
 #define LOG_DECODE_TIMING    1             /* log avg/max decode time vs. the per-frame budget */
 #define LOG_TIMING_FRAMES    200
 /* ------------------------------------------------------------------ */
@@ -66,8 +66,9 @@ typedef struct {
 static i2s_chan_handle_t s_tx;
 static uint32_t          s_rate = 44100;
 static bool              s_i2s_on;
-static volatile bool     s_stop;
+static atomic_bool       s_stop;
 static atomic_bool       s_playing;
+static atomic_bool       s_paused;
 /* Keep the volume and mute flag in one word for the audio and OLED tasks. */
 #define VOLUME_MUTED_BIT (1u << 7)
 static atomic_uint       s_volume_state = 80;
@@ -89,6 +90,7 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
     i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     cc.dma_desc_num  = DMA_DESC_NUM;
     cc.dma_frame_num = DMA_FRAME_NUM;
+    cc.auto_clear_after_cb = true; /* Output silence when the queued PCM runs out. */
     ESP_RETURN_ON_ERROR(i2s_new_channel(&cc, &s_tx, NULL), TAG, "new channel");
 
     i2s_std_config_t std = {
@@ -141,6 +143,20 @@ void mp3_player_toggle_mute(void)
 
 void mp3_player_stop()       { s_stop = true; }
 bool mp3_player_is_playing() { return s_playing; }
+
+esp_err_t mp3_player_set_paused(bool paused)
+{
+    if (!s_playing) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_paused = paused;
+    return ESP_OK;
+}
+
+bool mp3_player_is_paused(void)
+{
+    return s_playing && s_paused;
+}
 
 bool mp3_player_get_info(mp3_info_t *out)
 {
@@ -336,7 +352,6 @@ static void decode_loop(play_ctx_t *c)
         }
 
         frame_count++;
-        total_samples += (uint64_t)samples;
 
 #if LOG_DECODE_TIMING
         t_sum += dt;
@@ -354,20 +369,29 @@ static void decode_loop(play_ctx_t *c)
         (void)dt; (void)t_sum; (void)t_max;
 #endif
 
-        if (frame_count == 1 || frame_count % INFO_PERIOD_FRAMES == 0) {
-            pub.sample_rate  = (uint32_t)fi.hz;
-            pub.channels     = fi.channels;
-            pub.bitrate_kbps = fi.bitrate_kbps;
-            pub.elapsed_ms   = (uint32_t)(total_samples * 1000ULL / (uint64_t)fi.hz);
-            xQueueOverwrite(s_info_q, &pub);       /* never blocks; display peeks at its own pace */
+        /* Keep this frame ready until playback resumes, without advancing the clock. */
+        while (s_paused && !s_stop) {
+            vTaskDelay(pdMS_TO_TICKS(PAUSE_POLL_MS));
         }
-
+        if (s_stop) {
+            break;
+        }
         if (set_rate((uint32_t)fi.hz) != ESP_OK ||
             write_pcm(pcm, samples, fi.channels) != ESP_OK) {
             ESP_LOGE(TAG, "I2S output error, stopping");
             break;
         }
-        if (frame_count == 1 && !s_stop) {
+        if (s_stop) {
+            break;
+        }
+        total_samples += (uint64_t)samples;
+        pub.sample_rate  = (uint32_t)fi.hz;
+        pub.channels     = fi.channels;
+        pub.bitrate_kbps = fi.bitrate_kbps;
+        pub.elapsed_ms   = (uint32_t)(total_samples * 1000ULL / (uint64_t)fi.hz);
+        xQueueOverwrite(s_info_q, &pub);
+
+        if (frame_count == 1) {
             ESP_LOGI(TAG, "First audio frame queued at %lld ms after boot",
                      (long long)(esp_timer_get_time() / 1000));
         }
@@ -512,8 +536,9 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     }
 
     s_stop = false;
-    s_playing = true;
+    s_paused = false;
     xQueueReset(s_info_q);
+    s_playing = true;
 
     if (xTaskCreatePinnedToCore(reader_task, "mp3_reader", READER_STACK_BYTES, c,
                                 READER_PRIO, NULL, READER_CORE) != pdPASS) {
