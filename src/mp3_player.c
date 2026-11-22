@@ -1,6 +1,7 @@
 #include "mp3_player.h"
 
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,8 +67,8 @@ static i2s_chan_handle_t s_tx;
 static uint32_t          s_rate = 44100;
 static bool              s_i2s_on;
 static volatile bool     s_stop;
-static volatile bool     s_playing;
-static volatile int      s_vol = 80;
+static atomic_bool       s_playing;
+static atomic_int        s_vol = 80;
 static QueueHandle_t     s_info_q;
 
 /* ------------------------------------------------------------------ */
@@ -113,6 +114,11 @@ void mp3_player_set_volume(int percent)
     s_vol = percent;
 }
 
+int mp3_player_get_volume(void)
+{
+    return s_vol;
+}
+
 void mp3_player_stop()       { s_stop = true; }
 bool mp3_player_is_playing() { return s_playing; }
 
@@ -149,7 +155,7 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
         return ESP_ERR_INVALID_ARG;
     }
 
-    const int gain = (s_vol * 256) / 100;
+    const int gain = (mp3_player_get_volume() * 256) / 100;
     for (int i = 0; i < frames; i++) {
         int16_t l = pcm[i * ch];
         int16_t r = (ch == 2) ? pcm[i * ch + 1] : l;

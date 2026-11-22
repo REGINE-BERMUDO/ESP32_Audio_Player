@@ -29,6 +29,7 @@ esp_err_t mp3_player_start_url_at(const char *url, uint32_t offset, const char *
 void mp3_player_stop();
 bool mp3_player_is_playing();
 void mp3_player_set_volume(int percent);   /* 0..100 */
+int mp3_player_get_volume(void);
 
 /* Non-blocking snapshot for a display task. Returns false until the first frame has been decoded. */
 bool mp3_player_get_info(mp3_info_t *out);

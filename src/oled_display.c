@@ -59,9 +59,11 @@ esp_err_t oled_display_init(void)
                       cleanup, TAG, "Reset OLED");
     ESP_GOTO_ON_ERROR(esp_lcd_panel_init(s_panel),
                       cleanup, TAG, "Initialize OLED");
+    ESP_GOTO_ON_ERROR(esp_lcd_panel_mirror(s_panel, true, true),
+                      cleanup, TAG, "Orient OLED");
+
     ESP_GOTO_ON_ERROR(esp_lcd_panel_disp_on_off(s_panel, true),
                       cleanup, TAG, "Enable OLED");
-
     return ESP_OK;
 
 cleanup:
@@ -94,4 +96,17 @@ esp_err_t oled_display_show_test_pattern(void)
 
     return esp_lcd_panel_draw_bitmap(
         s_panel, 0, 0, OLED_WIDTH, OLED_HEIGHT, pattern);
+}
+
+esp_err_t oled_display_draw_frame(const uint8_t *pixels, size_t size)
+{
+    ESP_RETURN_ON_FALSE(s_panel, ESP_ERR_INVALID_STATE, TAG,
+                        "Initialize OLED before drawing");
+
+    ESP_RETURN_ON_FALSE(
+        pixels && size == OLED_WIDTH * OLED_HEIGHT / 8,
+        ESP_ERR_INVALID_ARG, TAG, "Invalid frame buffer");
+
+    return esp_lcd_panel_draw_bitmap(
+        s_panel, 0, 0, OLED_WIDTH, OLED_HEIGHT, pixels);
 }

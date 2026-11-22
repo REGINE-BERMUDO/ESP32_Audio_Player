@@ -1,0 +1,157 @@
+#include "player_ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lvgl.h"
+#include "mp3_player.h"
+#include "oled_display.h"
+
+#define UI_WIDTH 128
+#define UI_HEIGHT 64
+#define UI_MARGIN 4
+
+static const char *TAG = "PlayerUI";
+static TaskHandle_t s_ui_task;
+static lv_obj_t *s_status;
+static lv_obj_t *s_elapsed;
+static lv_obj_t *s_volume;
+_Alignas(4) static uint8_t s_draw_buffer[UI_WIDTH * UI_HEIGHT];
+static uint8_t s_oled_frame[UI_WIDTH * UI_HEIGHT / 8];
+
+/* The SSD1306 packs each group of eight vertical pixels into a byte. */
+static void flush_oled(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    (void)area; /* Full-screen L8 render mode. */
+    memset(s_oled_frame, 0, sizeof(s_oled_frame));
+    for (int y = 0; y < UI_HEIGHT; y++) {
+        for (int x = 0; x < UI_WIDTH; x++) {
+            if (pixels[y * UI_WIDTH + x] >= 128) {
+                s_oled_frame[(y / 8) * UI_WIDTH + x] |= (uint8_t)(1u << (y % 8));
+            }
+        }
+    }
+    esp_err_t err = oled_display_draw_frame(s_oled_frame, sizeof(s_oled_frame));
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "OLED transfer failed: %s", esp_err_to_name(err));
+    }
+    lv_display_flush_ready(display);
+}
+
+static uint32_t ui_tick_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static void ui_task(void *arg)
+{
+    (void)arg;
+    while (true) {
+        lv_timer_handler();
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+
+static lv_obj_t *add_label(lv_obj_t *screen, const char *text,
+                           lv_align_t align, int x, int y)
+{
+    lv_obj_t *label = lv_label_create(screen);
+    if (label) {
+        lv_label_set_text(label, text);
+        lv_obj_set_style_text_font(label, &lv_font_unscii_8, 0);
+        lv_obj_set_style_text_color(label, lv_color_white(), 0);
+        lv_obj_align(label, align, x, y);
+    }
+    return label;
+}
+
+static void update_label(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text) != 0) {
+        lv_label_set_text(label, text);
+    }
+}
+
+static void update_now_playing(lv_timer_t *timer)
+{
+    (void)timer;
+    mp3_info_t info;
+    bool playing = mp3_player_is_playing();
+    bool have_info = mp3_player_get_info(&info);
+    unsigned seconds = have_info ? info.elapsed_ms / 1000u : 0u;
+
+    char text[16];
+    snprintf(text, sizeof(text), "%02u:%02u", seconds / 60u, seconds % 60u);
+    update_label(s_elapsed, text);
+    snprintf(text, sizeof(text), "VOL %d%%", mp3_player_get_volume());
+    update_label(s_volume, text);
+    update_label(s_status, playing ? (have_info ? "PLAY" : "WAIT") : "IDLE");
+}
+
+esp_err_t player_ui_start(const char *title)
+{
+    if (s_ui_task) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (!title) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    lv_init();
+    lv_tick_set_cb(ui_tick_ms);
+    lv_display_t *display = lv_display_create(UI_WIDTH, UI_HEIGHT);
+    if (!display) {
+        return ESP_ERR_NO_MEM;
+    }
+    lv_display_set_color_format(display, LV_COLOR_FORMAT_L8);
+    lv_display_set_buffers(display, s_draw_buffer, NULL, sizeof(s_draw_buffer),
+                           LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(display, flush_oled);
+
+    lv_obj_t *screen = lv_display_get_screen_active(display);
+    lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
+    const int divider_rows[] = {13, 50};
+    for (size_t i = 0; i < sizeof(divider_rows) / sizeof(divider_rows[0]); i++) {
+        lv_obj_t *divider = lv_obj_create(screen);
+        if (!divider) {
+            goto cleanup;
+        }
+        lv_obj_remove_style_all(divider);
+        lv_obj_set_size(divider, UI_WIDTH - 2 * UI_MARGIN, 1);
+        lv_obj_set_pos(divider, UI_MARGIN, divider_rows[i]);
+        lv_obj_set_style_bg_color(divider, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
+    }
+
+    lv_obj_t *source = add_label(screen, "CLOUD", LV_ALIGN_TOP_LEFT, UI_MARGIN, 2);
+    lv_obj_t *track = add_label(screen, title, LV_ALIGN_LEFT_MID, UI_MARGIN, 0);
+    s_status = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 2);
+    s_elapsed = add_label(screen, "", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, -2);
+    s_volume = add_label(screen, "", LV_ALIGN_BOTTOM_RIGHT, -UI_MARGIN, -2);
+    if (!source || !track || !s_status || !s_elapsed || !s_volume) {
+        goto cleanup;
+    }
+    lv_obj_set_size(track, UI_WIDTH - 2 * UI_MARGIN, 24);
+    lv_label_set_long_mode(track, LV_LABEL_LONG_MODE_DOTS);
+    update_now_playing(NULL);
+
+    lv_timer_t *timer = lv_timer_create(update_now_playing, 250, NULL);
+    if (!timer) {
+        goto cleanup;
+    }
+    if (xTaskCreatePinnedToCore(ui_task, "player_ui", 6144, NULL, 3, &s_ui_task, 0) != pdPASS) {
+        lv_timer_delete(timer);
+        goto cleanup;
+    }
+    ESP_LOGI(TAG, "LVGL UI started");
+    return ESP_OK;
+
+cleanup:
+    lv_display_delete(display);
+    return ESP_ERR_NO_MEM;
+}
