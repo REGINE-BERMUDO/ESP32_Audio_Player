@@ -140,7 +140,7 @@ esp_err_t player_ui_start(const char *title)
     lv_label_set_long_mode(track, LV_LABEL_LONG_MODE_DOTS);
     update_now_playing(NULL);
 
-    lv_timer_t *timer = lv_timer_create(update_now_playing, 250, NULL);
+    lv_timer_t *timer = lv_timer_create(update_now_playing, 100, NULL);
     if (!timer) {
         goto cleanup;
     }

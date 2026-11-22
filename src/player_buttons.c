@@ -11,7 +11,8 @@
 
 #define POLL_MS 10
 #define DEBOUNCE_SAMPLES 3
-#define VOLUME_STEP 5
+#define HOLD_DELAY_MS 350
+#define REPEAT_MS 80
 
 enum {
     BUTTON_LEFT,
@@ -25,6 +26,8 @@ typedef struct {
     bool sampled_pressed;
     bool stable_pressed;
     unsigned samples;
+    TickType_t last_step;
+    TickType_t repeat_delay;
 } button_t;
 
 static const char *TAG = "PlayerButtons";
@@ -51,32 +54,54 @@ static bool new_press(button_t *button)
     return pressed;
 }
 
+static bool volume_step_due(button_t *button, unsigned index, TickType_t now)
+{
+    if (new_press(button)) {
+        button->last_step = now;
+        button->repeat_delay = pdMS_TO_TICKS(HOLD_DELAY_MS);
+        return true;
+    }
+    if (index == BUTTON_MIDDLE || !button->sampled_pressed || !button->stable_pressed ||
+        !button->repeat_delay || now - button->last_step < button->repeat_delay) {
+        return false;
+    }
+    button->last_step = now;
+    button->repeat_delay = pdMS_TO_TICKS(REPEAT_MS);
+    return true;
+}
+
 static void change_volume(unsigned button, int *last_audible_volume)
 {
-    int volume = mp3_player_get_volume();
-    if (volume > 0) {
-        *last_audible_volume = volume;
+    int previous = mp3_player_get_volume();
+    if (previous > 0) {
+        *last_audible_volume = previous;
     }
 
+    int volume = previous;
     if (button == BUTTON_MIDDLE) {
-        volume = volume ? 0 : *last_audible_volume;
+        volume = previous ? 0 : *last_audible_volume;
+    } else if (button == BUTTON_RIGHT) {
+        volume++;
     } else {
-        volume += (button == BUTTON_RIGHT) ? VOLUME_STEP : -VOLUME_STEP;
+        volume--;
     }
-
     mp3_player_set_volume(volume);
-    ESP_LOGI(TAG, "Volume %d%%", mp3_player_get_volume());
+    volume = mp3_player_get_volume();
+    if (volume != previous) {
+        ESP_LOGI(TAG, "Volume %d%%", volume);
+    }
 }
 
 static void poll_buttons(void *arg)
 {
     (void)arg;
-    int last_audible_volume = VOLUME_STEP;
+    int last_audible_volume = 1;
     TickType_t wake = xTaskGetTickCount();
 
     for (;;) {
+        TickType_t now = xTaskGetTickCount();
         for (unsigned i = 0; i < BUTTON_COUNT; i++) {
-            if (new_press(&s_buttons[i])) {
+            if (volume_step_due(&s_buttons[i], i, now)) {
                 change_volume(i, &last_audible_volume);
             }
         }
