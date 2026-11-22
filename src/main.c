@@ -1,6 +1,7 @@
 #include "esp_log.h"
 #include "mp3_player.h"
 #include "oled_display.h"
+#include "player_buttons.h"
 #include "player_ui.h"
 #include "wifi_connection.h"
 
@@ -32,6 +33,11 @@ void app_main(void)
         return;
     }
     mp3_player_set_volume(STARTUP_VOLUME);
+    err = player_buttons_start();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Buttons unavailable: %s", esp_err_to_name(err));
+    }
+
     err = oled_display_init();
     if (err == ESP_OK) {
         err = player_ui_start(DEMO_TITLE);
