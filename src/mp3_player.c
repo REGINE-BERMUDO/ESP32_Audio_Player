@@ -68,7 +68,9 @@ static uint32_t          s_rate = 44100;
 static bool              s_i2s_on;
 static volatile bool     s_stop;
 static atomic_bool       s_playing;
-static atomic_int        s_vol = 80;
+/* Keep the volume and mute flag in one word for the audio and OLED tasks. */
+#define VOLUME_MUTED_BIT (1u << 7)
+static atomic_uint       s_volume_state = 80;
 static QueueHandle_t     s_info_q;
 
 /* ------------------------------------------------------------------ */
@@ -111,12 +113,30 @@ void mp3_player_set_volume(int percent)
 {
     if (percent < 0)   percent = 0;
     if (percent > 100) percent = 100;
-    s_vol = percent;
+    unsigned state = atomic_load(&s_volume_state);
+    while (!atomic_compare_exchange_weak(&s_volume_state, &state,
+                                         (state & VOLUME_MUTED_BIT) | (unsigned)percent)) {
+        /* Preserve any mute change that raced this volume update. */
+    }
 }
 
 int mp3_player_get_volume(void)
 {
-    return s_vol;
+    return mp3_player_get_volume_state().percent;
+}
+
+mp3_volume_state_t mp3_player_get_volume_state(void)
+{
+    unsigned state = atomic_load(&s_volume_state);
+    return (mp3_volume_state_t){
+        .percent = (int)(state & ~VOLUME_MUTED_BIT),
+        .muted = (state & VOLUME_MUTED_BIT) != 0,
+    };
+}
+
+void mp3_player_toggle_mute(void)
+{
+    atomic_fetch_xor(&s_volume_state, VOLUME_MUTED_BIT);
 }
 
 void mp3_player_stop()       { s_stop = true; }
@@ -155,7 +175,8 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
         return ESP_ERR_INVALID_ARG;
     }
 
-    const int gain = (mp3_player_get_volume() * 256) / 100;
+    mp3_volume_state_t volume = mp3_player_get_volume_state();
+    const int gain = volume.muted ? 0 : (volume.percent * 256) / 100;
     for (int i = 0; i < frames; i++) {
         int16_t l = pcm[i * ch];
         int16_t r = (ch == 2) ? pcm[i * ch + 1] : l;

@@ -87,7 +87,8 @@ static void update_now_playing(lv_timer_t *timer)
     char text[16];
     snprintf(text, sizeof(text), "%02u:%02u", seconds / 60u, seconds % 60u);
     update_label(s_elapsed, text);
-    snprintf(text, sizeof(text), "VOL %d%%", mp3_player_get_volume());
+    mp3_volume_state_t volume = mp3_player_get_volume_state();
+    snprintf(text, sizeof(text), "%s %d%%", volume.muted ? "MUTE" : "VOL", volume.percent);
     update_label(s_volume, text);
     update_label(s_status, playing ? (have_info ? "PLAY" : "WAIT") : "IDLE");
 }

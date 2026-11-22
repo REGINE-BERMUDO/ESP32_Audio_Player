@@ -70,39 +70,31 @@ static bool volume_step_due(button_t *button, unsigned index, TickType_t now)
     return true;
 }
 
-static void change_volume(unsigned button, int *last_audible_volume)
+static void change_volume(unsigned button)
 {
-    int previous = mp3_player_get_volume();
-    if (previous > 0) {
-        *last_audible_volume = previous;
-    }
-
-    int volume = previous;
+    mp3_volume_state_t previous = mp3_player_get_volume_state();
     if (button == BUTTON_MIDDLE) {
-        volume = previous ? 0 : *last_audible_volume;
-    } else if (button == BUTTON_RIGHT) {
-        volume++;
+        mp3_player_toggle_mute();
     } else {
-        volume--;
+        int step = (button == BUTTON_RIGHT) ? 1 : -1;
+        mp3_player_set_volume(previous.percent + step);
     }
-    mp3_player_set_volume(volume);
-    volume = mp3_player_get_volume();
-    if (volume != previous) {
-        ESP_LOGI(TAG, "Volume %d%%", volume);
+    mp3_volume_state_t volume = mp3_player_get_volume_state();
+    if (volume.percent != previous.percent || volume.muted != previous.muted) {
+        ESP_LOGI(TAG, "Volume %d%%%s", volume.percent, volume.muted ? " (muted)" : "");
     }
 }
 
 static void poll_buttons(void *arg)
 {
     (void)arg;
-    int last_audible_volume = 1;
     TickType_t wake = xTaskGetTickCount();
 
     for (;;) {
         TickType_t now = xTaskGetTickCount();
         for (unsigned i = 0; i < BUTTON_COUNT; i++) {
             if (volume_step_due(&s_buttons[i], i, now)) {
-                change_volume(i, &last_audible_volume);
+                change_volume(i);
             }
         }
         xTaskDelayUntil(&wake, pdMS_TO_TICKS(POLL_MS));

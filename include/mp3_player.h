@@ -13,6 +13,11 @@ typedef struct {
     uint32_t elapsed_ms;
 } mp3_info_t;
 
+typedef struct {
+    int percent;     /* Configured volume, even while muted. */
+    bool muted;
+} mp3_volume_state_t;
+
 /* Sets up the I2S TX channel (Philips format, 16-bit stereo) for an external I2S DAC/amp. Call once. */
 esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout);
 
@@ -30,6 +35,8 @@ void mp3_player_stop();
 bool mp3_player_is_playing();
 void mp3_player_set_volume(int percent);   /* 0..100 */
 int mp3_player_get_volume(void);
+mp3_volume_state_t mp3_player_get_volume_state(void);
+void mp3_player_toggle_mute(void);
 
 /* Non-blocking snapshot for a display task. Returns false until the first frame has been decoded. */
 bool mp3_player_get_info(mp3_info_t *out);
