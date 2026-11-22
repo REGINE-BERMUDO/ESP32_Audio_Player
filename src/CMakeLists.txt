@@ -14,4 +14,10 @@ idf_component_register(
     lvgl__lvgl
     esp_timer
     sdmmc
+    esp_wifi
+    esp_event
+    esp_netif
+    nvs_flash
+    esp_http_client
+    mbedtls
 )
