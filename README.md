@@ -9,8 +9,11 @@ This branch starts one cloud-hosted MP3 at 20% volume after Wi-Fi connects.
    Git ignores the copy.
 3. Run `pio run -e esp32dev -t clean` after creating the credentials file for the first time.
 4. With the SD adapter disconnected, upload with `pio run -e esp32dev -t upload`, then run
-   `pio device monitor -b 115200`. Look for `Wi-Fi connected` and `HTTPS stream accepted (HTTP 200)`,
+   `pio device monitor -b 115200`. Look for `Wi-Fi connected` and `First audio frame queued`,
    then listen for the track through the amplifier.
+
+The current demo uses HTTP 206 to skip embedded metadata. If the hosted file changes,
+its version no longer matches and the server sends the new MP3 in full with HTTP 200.
 
 # Pin(s) Diagram
 

@@ -23,6 +23,9 @@ esp_err_t mp3_player_start(const char *path);
 /* Open an HTTPS MP3 stream, then decode it in the existing playback tasks. */
 esp_err_t mp3_player_start_url(const char *url);
 
+/* Skip a known metadata prefix when the server still has the indexed file version. */
+esp_err_t mp3_player_start_url_at(const char *url, uint32_t offset, const char *etag);
+
 void mp3_player_stop();
 bool mp3_player_is_playing();
 void mp3_player_set_volume(int percent);   /* 0..100 */

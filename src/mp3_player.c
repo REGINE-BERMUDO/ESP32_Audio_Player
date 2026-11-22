@@ -1,8 +1,10 @@
 #include "mp3_player.h"
 
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include "driver/i2s_std.h"
@@ -51,6 +53,7 @@ static const char *TAG = "mp3_player";
 typedef struct {
     int                  fd;
     esp_http_client_handle_t http;
+    int64_t              http_range_start;
     StreamBufferHandle_t sb;
     SemaphoreHandle_t    reader_done;
     uint8_t             *chunk;       /* DMA-capable when reading from SD */
@@ -336,6 +339,10 @@ static void decode_loop(play_ctx_t *c)
             ESP_LOGE(TAG, "I2S output error, stopping");
             break;
         }
+        if (frame_count == 1 && !s_stop) {
+            ESP_LOGI(TAG, "First audio frame queued at %lld ms after boot",
+                     (long long)(esp_timer_get_time() / 1000));
+        }
     }
 
 out:
@@ -382,25 +389,54 @@ static void decoder_task(void *arg)
 
 /* ------------------------------------------------------------------ */
 
-static esp_err_t open_https(play_ctx_t *c, const char *url)
+static esp_err_t on_http_header(esp_http_client_event_t *event)
 {
+    if (event->event_id == HTTP_EVENT_ON_HEADER &&
+        strcasecmp(event->header_key, "Content-Range") == 0 &&
+        strncmp(event->header_value, "bytes ", 6) == 0) {
+        play_ctx_t *c = event->user_data;
+        const char *value = event->header_value + 6;
+        char *end;
+        unsigned long long start = strtoull(value, &end, 10);
+        if (end != value && *end == '-' && start <= UINT32_MAX) {
+            c->http_range_start = (int64_t)start;
+        }
+    }
+    return ESP_OK;
+}
+
+static esp_err_t open_https(play_ctx_t *c, const char *url, uint32_t offset, const char *etag)
+{
+    c->http_range_start = -1;
     esp_http_client_config_t config = {
         .url = url,
         .crt_bundle_attach = esp_crt_bundle_attach,
         .timeout_ms = HTTP_TIMEOUT_MS,
+        .event_handler = on_http_header,
+        .user_data = c,
     };
     c->http = esp_http_client_init(&config);
     ESP_RETURN_ON_FALSE(c->http, ESP_ERR_NO_MEM, TAG, "Create HTTPS client");
+    if (offset) {
+        char range[24];
+        snprintf(range, sizeof(range), "bytes=%lu-", (unsigned long)offset);
+        ESP_RETURN_ON_ERROR(esp_http_client_set_header(c->http, "Range", range), TAG, "Set range");
+        ESP_RETURN_ON_ERROR(esp_http_client_set_header(c->http, "If-Range", etag), TAG, "Set file version");
+    }
     ESP_RETURN_ON_ERROR(esp_http_client_open(c->http, 0), TAG, "Open HTTPS stream");
     int64_t length = esp_http_client_fetch_headers(c->http);
     int status = esp_http_client_get_status_code(c->http);
-    ESP_RETURN_ON_FALSE(length >= 0 && status == 200, ESP_ERR_INVALID_RESPONSE,
+    bool requested_range = offset && status == 206 && c->http_range_start == offset;
+    ESP_RETURN_ON_FALSE(length >= 0 && (status == 200 || requested_range), ESP_ERR_INVALID_RESPONSE,
                         TAG, "HTTPS response %d (body length %lld)", status, (long long)length);
     ESP_LOGI(TAG, "HTTPS stream accepted (HTTP %d)", status);
+    if (requested_range) {
+        ESP_LOGI(TAG, "Skipped %lu metadata bytes on the server", (unsigned long)offset);
+    }
     return ESP_OK;
 }
 
-static esp_err_t start_playback(const char *location, bool use_https)
+static esp_err_t start_playback(const char *location, bool use_https, uint32_t offset, const char *etag)
 {
     if (!s_tx || !s_info_q) {
         return ESP_ERR_INVALID_STATE;
@@ -415,7 +451,7 @@ static esp_err_t start_playback(const char *location, bool use_https)
     }
     c->fd = -1;
     if (use_https) {
-        esp_err_t err = open_https(c, location);
+        esp_err_t err = open_https(c, location, offset, etag);
         if (err != ESP_OK) {
             ctx_free(c);
             return err;
@@ -465,12 +501,19 @@ static esp_err_t start_playback(const char *location, bool use_https)
 esp_err_t mp3_player_start(const char *path)
 {
     ESP_RETURN_ON_FALSE(path && path[0], ESP_ERR_INVALID_ARG, TAG, "Missing file path");
-    return start_playback(path, false);
+    return start_playback(path, false, 0, NULL);
 }
 
 esp_err_t mp3_player_start_url(const char *url)
 {
+    return mp3_player_start_url_at(url, 0, NULL);
+}
+
+esp_err_t mp3_player_start_url_at(const char *url, uint32_t offset, const char *etag)
+{
     ESP_RETURN_ON_FALSE(url && strncmp(url, "https://", 8) == 0,
                         ESP_ERR_INVALID_ARG, TAG, "An HTTPS URL is required");
-    return start_playback(url, true);
+    ESP_RETURN_ON_FALSE(!offset || (etag && etag[0] == '"'),
+                        ESP_ERR_INVALID_ARG, TAG, "A strong ETag is required for a byte offset");
+    return start_playback(url, true, offset, etag);
 }

@@ -9,6 +9,8 @@
 #endif
 
 #define DEMO_URL "https://xavieryyyyyy.github.io/pocket-player-demo/demo.mp3"
+#define DEMO_AUDIO_OFFSET 1641184
+#define DEMO_ETAG "\"6b02fc25-79c1a0\""
 #define STARTUP_VOLUME 20
 
 static const char *TAG = "Main";
@@ -24,7 +26,7 @@ void app_main(void)
     err = mp3_player_init(GPIO_NUM_27, GPIO_NUM_25, GPIO_NUM_26);  /* BCLK, WS, DOUT */
     if (err == ESP_OK) {
         mp3_player_set_volume(STARTUP_VOLUME);
-        err = mp3_player_start_url(DEMO_URL);
+        err = mp3_player_start_url_at(DEMO_URL, DEMO_AUDIO_OFFSET, DEMO_ETAG);
     }
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Cloud playback could not start: %s", esp_err_to_name(err));
