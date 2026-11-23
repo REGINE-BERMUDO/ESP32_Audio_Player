@@ -163,6 +163,13 @@ bool mp3_player_get_info(mp3_info_t *out)
     return s_info_q && xQueuePeek(s_info_q, out, 0) == pdTRUE;
 }
 
+void mp3_player_reset_info(void)
+{
+    if (s_info_q && !s_playing) {
+        xQueueReset(s_info_q);
+    }
+}
+
 /* The I2S clock can only be reconfigured while the channel is disabled. */
 static esp_err_t set_rate(uint32_t hz)
 {

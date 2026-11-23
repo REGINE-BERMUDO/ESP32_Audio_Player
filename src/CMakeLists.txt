@@ -1,10 +1,9 @@
 # This file was automatically generated for projects
 # without default 'CMakeLists.txt' file.
 
-FILE(GLOB_RECURSE app_sources ${CMAKE_SOURCE_DIR}/src/*.*)
-
 idf_component_register(
-    SRCS ${app_sources}
+    SRCS "main.c" "cloud_playlist.c" "mp3_player.c" "oled_display.c"
+         "player_buttons.c" "player_ui.c" "sd_card.c" "wifi_connection.c"
     REQUIRES fatfs
     esp_driver_spi
     esp_driver_sdspi

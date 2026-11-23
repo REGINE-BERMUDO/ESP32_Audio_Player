@@ -43,5 +43,7 @@ void mp3_player_toggle_mute(void);
 
 /* Non-blocking snapshot for a display task. Returns false until the first frame has been decoded. */
 bool mp3_player_get_info(mp3_info_t *out);
+/* Clear the previous track's elapsed time once playback has stopped. */
+void mp3_player_reset_info(void);
 
 #endif

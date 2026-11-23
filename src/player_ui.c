@@ -1,8 +1,10 @@
 #include "player_ui.h"
 
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 
+#include "cloud_playlist.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -18,6 +20,8 @@
 
 static const char *TAG = "PlayerUI";
 static TaskHandle_t s_ui_task;
+static atomic_uint s_track_index;
+static lv_obj_t *s_track;
 static lv_obj_t *s_mode;
 static lv_obj_t *s_status;
 static lv_obj_t *s_elapsed;
@@ -81,6 +85,8 @@ static void update_label(lv_obj_t *label, const char *text)
 static void update_now_playing(lv_timer_t *timer)
 {
     (void)timer;
+    const cloud_track_t *track = cloud_playlist_track(s_track_index);
+    update_label(s_track, track->title);
     mp3_info_t info;
     bool playing = mp3_player_is_playing();
     bool paused = mp3_player_is_paused();
@@ -97,13 +103,17 @@ static void update_now_playing(lv_timer_t *timer)
     update_label(s_status, paused ? "PAUSE" : playing ? (have_info ? "PLAY" : "WAIT") : "IDLE");
 }
 
-esp_err_t player_ui_start(const char *title)
+void player_ui_select_track(size_t index)
+{
+    if (index < cloud_playlist_count()) {
+        s_track_index = (unsigned)index;
+    }
+}
+
+esp_err_t player_ui_start(void)
 {
     if (s_ui_task) {
         return ESP_ERR_INVALID_STATE;
-    }
-    if (!title) {
-        return ESP_ERR_INVALID_ARG;
     }
 
     lv_init();
@@ -134,15 +144,15 @@ esp_err_t player_ui_start(const char *title)
     }
 
     s_mode = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 2);
-    lv_obj_t *track = add_label(screen, title, LV_ALIGN_LEFT_MID, UI_MARGIN, 0);
+    s_track = add_label(screen, "", LV_ALIGN_LEFT_MID, UI_MARGIN, 0);
     s_status = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 2);
     s_elapsed = add_label(screen, "", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, -2);
     s_volume = add_label(screen, "", LV_ALIGN_BOTTOM_RIGHT, -UI_MARGIN, -2);
-    if (!s_mode || !track || !s_status || !s_elapsed || !s_volume) {
+    if (!s_mode || !s_track || !s_status || !s_elapsed || !s_volume) {
         goto cleanup;
     }
-    lv_obj_set_size(track, UI_WIDTH - 2 * UI_MARGIN, 24);
-    lv_label_set_long_mode(track, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_size(s_track, UI_WIDTH - 2 * UI_MARGIN, 24);
+    lv_label_set_long_mode(s_track, LV_LABEL_LONG_MODE_DOTS);
     update_now_playing(NULL);
 
     lv_timer_t *timer = lv_timer_create(update_now_playing, 100, NULL);

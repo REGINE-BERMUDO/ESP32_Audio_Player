@@ -7,6 +7,7 @@
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "mp3_player.h"
 
@@ -15,6 +16,7 @@
 #define HOLD_DELAY_MS 350
 #define REPEAT_MS 80
 #define DOUBLE_CLICK_MS 300
+#define TRACK_ACTION_QUEUE_LENGTH 8
 
 enum {
     BUTTON_LEFT,
@@ -34,6 +36,7 @@ typedef struct {
 
 static const char *TAG = "PlayerButtons";
 static TaskHandle_t s_task;
+static QueueHandle_t s_track_actions;
 static atomic_bool s_volume_mode = true;
 static button_t s_buttons[BUTTON_COUNT] = {
     [BUTTON_LEFT] = {.pin = GPIO_NUM_32},
@@ -78,6 +81,18 @@ bool player_buttons_volume_mode(void)
     return s_volume_mode;
 }
 
+bool player_buttons_wait_track_action(player_track_action_t *action)
+{
+    return s_track_actions && xQueueReceive(s_track_actions, action, portMAX_DELAY) == pdTRUE;
+}
+
+static void send_track_action(player_track_action_t action)
+{
+    if (xQueueSend(s_track_actions, &action, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "Playback controls are busy");
+    }
+}
+
 static void volume_action(unsigned button)
 {
     mp3_volume_state_t previous = mp3_player_get_volume_state();
@@ -98,10 +113,7 @@ static void middle_single_click(void)
     if (s_volume_mode) {
         volume_action(BUTTON_MIDDLE);
     } else {
-        bool paused = !mp3_player_is_paused();
-        if (mp3_player_set_paused(paused) == ESP_OK) {
-            ESP_LOGI(TAG, "Playback %s", paused ? "paused" : "resumed");
-        }
+        send_track_action(PLAYER_TRACK_TOGGLE);
     }
 }
 
@@ -141,7 +153,9 @@ static void poll_buttons(void *arg)
             button_t *button = &s_buttons[i];
             if (!s_volume_mode) {
                 /* Track releases in playback mode so a held key cannot repeat on return. */
-                new_press(button);
+                if (new_press(button)) {
+                    send_track_action(i == BUTTON_LEFT ? PLAYER_TRACK_PREVIOUS : PLAYER_TRACK_NEXT);
+                }
                 button->repeat_delay = 0;
             } else if (volume_step_due(button, now)) {
                 volume_action(i);
@@ -174,7 +188,13 @@ esp_err_t player_buttons_start(void)
         s_buttons[i].sampled_pressed = pressed;
         s_buttons[i].stable_pressed = pressed;
     }
+    s_track_actions = xQueueCreate(TRACK_ACTION_QUEUE_LENGTH, sizeof(player_track_action_t));
+    if (!s_track_actions) {
+        return ESP_ERR_NO_MEM;
+    }
     if (xTaskCreate(poll_buttons, "player_buttons", 3072, NULL, 2, &s_task) != pdPASS) {
+        vQueueDelete(s_track_actions);
+        s_track_actions = NULL;
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
