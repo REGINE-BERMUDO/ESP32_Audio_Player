@@ -46,6 +46,9 @@ static const char *TAG = "mp3_player";
 
 #define DMA_DESC_NUM         8             /* 8 x 480 frames = ~87 ms of audio at 44.1 kHz */
 #define DMA_FRAME_NUM        480
+#define I2S_WRITE_TIMEOUT_MS 250
+#define GAIN_FULL_SCALE      65536
+#define GAIN_RAMP_MS         5
 
 #define PAUSE_POLL_MS        20
 #define LOG_DECODE_TIMING    1             /* log avg/max decode time vs. the per-frame budget */
@@ -59,13 +62,14 @@ typedef struct {
     StreamBufferHandle_t sb;
     SemaphoreHandle_t    reader_done;
     uint8_t             *chunk;       /* DMA-capable when reading from SD */
-    volatile bool        eof;         /* reader will produce no more bytes */
-    volatile bool        stop;        /* decoder tells the reader to quit */
+    atomic_bool          eof;         /* reader will produce no more bytes */
+    atomic_bool          stop;        /* decoder tells the reader to quit */
 } play_ctx_t;
 
 static i2s_chan_handle_t s_tx;
 static uint32_t          s_rate = 44100;
 static bool              s_i2s_on;
+static int               s_pcm_gain;
 static atomic_bool       s_stop;
 static atomic_bool       s_playing;
 static atomic_bool       s_paused;
@@ -91,7 +95,10 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
     cc.dma_desc_num  = DMA_DESC_NUM;
     cc.dma_frame_num = DMA_FRAME_NUM;
     cc.auto_clear_after_cb = true; /* Output silence when the queued PCM runs out. */
-    ESP_RETURN_ON_ERROR(i2s_new_channel(&cc, &s_tx, NULL), TAG, "new channel");
+    esp_err_t err = i2s_new_channel(&cc, &s_tx, NULL);
+    if (err != ESP_OK) {
+        goto cleanup;
+    }
 
     i2s_std_config_t std = {
         .clk_cfg  = I2S_STD_CLK_DEFAULT_CONFIG(44100),
@@ -104,11 +111,21 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
             .din  = I2S_GPIO_UNUSED,
         },
     };
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_tx, &std), TAG, "init std");
+    err = i2s_channel_init_std_mode(s_tx, &std);
+    if (err != ESP_OK) {
+        i2s_del_channel(s_tx);
+        s_tx = NULL;
+        goto cleanup;
+    }
 
     s_rate   = 44100;
     s_i2s_on = false;      /* enabled lazily by set_rate() */
     return ESP_OK;
+
+cleanup:
+    vQueueDelete(s_info_q);
+    s_info_q = NULL;
+    return err;
 }
 
 void mp3_player_set_volume(int percent)
@@ -190,21 +207,32 @@ static esp_err_t set_rate(uint32_t hz)
     return ESP_OK;
 }
 
-/* Interleaved 16-bit PCM (mono or stereo) -> volume -> stereo -> I2S DMA ring. */
+static int ramp_gain(int gain, int target, int step)
+{
+    int delta = target - gain;
+    if (delta > step)  return gain + step;
+    if (delta < -step) return gain - step;
+    return target;
+}
+
+/* Smooth volume changes before sending the stereo samples to the I2S DMA ring. */
 static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
 {
     static int16_t out[MAX_PCM_FRAMES * 2];
-    if (frames > MAX_PCM_FRAMES || (ch != 1 && ch != 2)) {
+    if (frames <= 0 || frames > MAX_PCM_FRAMES || (ch != 1 && ch != 2)) {
         return ESP_ERR_INVALID_ARG;
     }
 
     mp3_volume_state_t volume = mp3_player_get_volume_state();
-    const int gain = volume.muted ? 0 : (volume.percent * 256) / 100;
+    const int target = volume.muted ? 0 : (volume.percent * GAIN_FULL_SCALE) / 100;
+    const int step = GAIN_FULL_SCALE * 1000 / (s_rate * GAIN_RAMP_MS);
+    int gain = s_pcm_gain;
     for (int i = 0; i < frames; i++) {
+        gain = ramp_gain(gain, target, step);
         int16_t l = pcm[i * ch];
         int16_t r = (ch == 2) ? pcm[i * ch + 1] : l;
-        out[2 * i]     = (int16_t)((l * gain) >> 8);
-        out[2 * i + 1] = (int16_t)((r * gain) >> 8);
+        out[2 * i]     = (int16_t)((l * gain) / GAIN_FULL_SCALE);
+        out[2 * i + 1] = (int16_t)((r * gain) / GAIN_FULL_SCALE);
     }
 
     const size_t bytes = (size_t)frames * 4;
@@ -212,12 +240,17 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
     while (off < bytes && !s_stop) {
         size_t written = 0;
         /* Blocks while the DMA ring is full: this paces the decoder to real time. */
-        esp_err_t err = i2s_channel_write(s_tx, (uint8_t *)out + off, bytes - off, &written, 1000);
+        esp_err_t err = i2s_channel_write(s_tx, (uint8_t *)out + off, bytes - off, &written,
+                                          I2S_WRITE_TIMEOUT_MS);
         if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
             return err;
         }
+        if (!written) {
+            return ESP_ERR_TIMEOUT;
+        }
         off += written;
     }
+    s_pcm_gain = gain;
     return ESP_OK;
 }
 
@@ -295,7 +328,7 @@ static void skip_id3(play_ctx_t *c, uint8_t *in, size_t *have)
 
     uint32_t size = ((in[6] & 0x7F) << 21) | ((in[7] & 0x7F) << 14) |
                     ((in[8] & 0x7F) << 7)  |  (in[9] & 0x7F);
-    if (in[5] & 0x10) {
+    if (in[3] == 4 && (in[5] & 0x10)) {
         size += 10;   /* footer present */
     }
     ESP_LOGI(TAG, "Skipping ID3v2 tag (%u bytes)", (unsigned)size);
@@ -323,7 +356,7 @@ static void decode_loop(play_ctx_t *c)
     mp3dec_init(dec);
 
     size_t   have = 0;
-    uint64_t total_samples = 0;     /* per channel, for the elapsed-time counter */
+    uint64_t elapsed_us = 0;
     uint32_t frame_count = 0;
     int64_t  t_sum = 0, t_max = 0;
     mp3_info_t pub = {0};
@@ -354,7 +387,7 @@ static void decode_loop(play_ctx_t *c)
         have -= (size_t)fi.frame_bytes;
         memmove(in, in + fi.frame_bytes, have);
 
-        if (samples <= 0) {
+        if (samples <= 0 || fi.hz <= 0) {
             continue;   /* skipped junk or a frame that produced no audio */
         }
 
@@ -391,11 +424,11 @@ static void decode_loop(play_ctx_t *c)
         if (s_stop) {
             break;
         }
-        total_samples += (uint64_t)samples;
+        elapsed_us += (uint64_t)samples * 1000000ULL / (uint64_t)fi.hz;
         pub.sample_rate  = (uint32_t)fi.hz;
         pub.channels     = fi.channels;
         pub.bitrate_kbps = fi.bitrate_kbps;
-        pub.elapsed_ms   = (uint32_t)(total_samples * 1000ULL / (uint64_t)fi.hz);
+        pub.elapsed_ms   = (uint32_t)(elapsed_us / 1000);
         xQueueOverwrite(s_info_q, &pub);
 
         if (frame_count == 1) {
@@ -423,19 +456,26 @@ static void ctx_free(play_ctx_t *c)
 static void decoder_task(void *arg)
 {
     play_ctx_t *c = arg;
-
+    s_pcm_gain = 0;
     decode_loop(c);
 
     /* Stop the reader and wait for it to exit. */
     c->stop = true;
     xSemaphoreTake(c->reader_done, portMAX_DELAY);
 
-    if (s_i2s_on) {                      /* flush a little silence, then stop the clocks */
-        static const int16_t zeros[1024];
-        size_t w;
-        i2s_channel_write(s_tx, zeros, sizeof(zeros), &w, 100);
-        i2s_channel_disable(s_tx);
-        s_i2s_on = false;
+    if (s_i2s_on) {
+        /* Allow the queued tail to play at EOF. An explicit skip cancels the wait. */
+        TickType_t start = xTaskGetTickCount();
+        uint32_t drain_ms = (DMA_DESC_NUM * DMA_FRAME_NUM * 1000 + s_rate - 1) / s_rate;
+        while (!s_stop && xTaskGetTickCount() - start < pdMS_TO_TICKS(drain_ms) + 1) {
+            vTaskDelay(1);
+        }
+        esp_err_t err = i2s_channel_disable(s_tx);
+        if (err == ESP_OK) {
+            s_i2s_on = false;
+        } else {
+            ESP_LOGE(TAG, "I2S shutdown failed: %s", esp_err_to_name(err));
+        }
     }
 
     ESP_LOGI(TAG, "playback ended (decoder stack high-water mark: %u bytes free)",
@@ -509,6 +549,8 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
         return ESP_ERR_NO_MEM;
     }
     c->fd = -1;
+    atomic_init(&c->eof, false);
+    atomic_init(&c->stop, false);
     if (use_https) {
         esp_err_t err = open_https(c, location, offset, etag);
         if (err == ESP_ERR_HTTP_CONNECT) {
