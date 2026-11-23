@@ -35,6 +35,7 @@ static size_t s_drawn_track;
 _Alignas(4) static uint8_t s_art_pixels[CLOUD_TRACK_ART_SIZE * CLOUD_TRACK_ART_SIZE];
 static lv_obj_t *s_mode;
 static lv_obj_t *s_status;
+static lv_obj_t *s_transport;
 static lv_obj_t *s_elapsed;
 static lv_obj_t *s_duration;
 static lv_obj_t *s_volume;
@@ -83,7 +84,7 @@ static lv_obj_t *add_label(lv_obj_t *screen, const char *text,
     lv_obj_t *label = lv_label_create(screen);
     if (label) {
         lv_label_set_text(label, text);
-        lv_obj_set_style_text_font(label, &lv_font_unscii_8, 0);
+        lv_obj_set_style_text_font(label, &lv_font_montserrat_10, 0);
         lv_obj_set_style_text_color(label, lv_color_white(), 0);
         lv_obj_align(label, align, x, y);
     }
@@ -115,7 +116,7 @@ static void update_time(lv_obj_t *label, uint32_t ms)
 {
     unsigned seconds = ms / 1000u;
     char text[16];
-    snprintf(text, sizeof(text), "%u:%02u", seconds / 60u, seconds % 60u);
+    snprintf(text, sizeof(text), "%02u:%02u", seconds / 60u, seconds % 60u);
     update_label(label, text);
 }
 
@@ -176,31 +177,33 @@ static void update_now_playing(lv_timer_t *timer)
     update_progress(have_info ? info.elapsed_ms : 0, cloud_playlist_track(index)->duration_ms);
     char text[16];
     mp3_volume_state_t volume = mp3_player_get_volume_state();
-    snprintf(text, sizeof(text), "%s%d%%", volume.muted ? "MUTE " : "", volume.percent);
+    snprintf(text, sizeof(text), "%s %d%%", volume.muted ? "MUTED" : "VOL", volume.percent);
     update_label(s_volume, text);
     bool volume_mode = player_buttons_volume_mode();
     update_label(s_mode, volume_mode ? "VOLUME" : "TRACK");
     bool ready = wifi_connection_is_ready();
-    bool loading = !paused && (s_loading || mp3_player_is_buffering() || (playing && !have_info));
-    const char *status = "IDLE";
-    const lv_font_t *status_font = &lv_font_unscii_8;
-    if (!volume_mode && ready && !loading) {
-        status_font = &lv_font_montserrat_10;
-        status = playing && !paused ? LV_SYMBOL_PREV " " LV_SYMBOL_PAUSE " " LV_SYMBOL_NEXT
-                                    : LV_SYMBOL_PREV " " LV_SYMBOL_PLAY " " LV_SYMBOL_NEXT;
+    bool loading = s_loading || (playing && !have_info);
+    bool buffering = mp3_player_is_buffering();
+    const char *status = "READY";
+    if (!ready) {
+        status = "OFFLINE";
     } else if (paused) {
-        status = "PAUSE";
-    } else if (!ready) {
-        status = "OFFLN";
+        status = "PAUSED";
     } else if (loading) {
-        status = "LOAD";
+        status = "LOADING";
+    } else if (buffering) {
+        status = "BUFFERING";
     } else if (playing) {
-        status = "PLAY";
-    }
-    if (lv_obj_get_style_text_font(s_status, LV_PART_MAIN) != status_font) {
-        lv_obj_set_style_text_font(s_status, status_font, 0);
+        status = "PLAYING";
     }
     update_label(s_status, status);
+    bool show_transport = !volume_mode && ready && (paused || (!loading && !buffering));
+    const char *transport = "";
+    if (show_transport) {
+        transport = playing && !paused ? LV_SYMBOL_PREV " " LV_SYMBOL_PAUSE " " LV_SYMBOL_NEXT
+                                       : LV_SYMBOL_PREV " " LV_SYMBOL_PLAY " " LV_SYMBOL_NEXT;
+    }
+    update_label(s_transport, transport);
 }
 
 void player_ui_set_loading(bool loading)
@@ -240,27 +243,25 @@ esp_err_t player_ui_start(void)
     s_progress_fill = add_block(screen, UI_MARGIN, 40, 1, 3, 0);
     s_progress_thumb = add_block(screen, UI_MARGIN, 39, UI_THUMB_WIDTH, 5, 1);
 
-    s_mode = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 1);
+    s_mode = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 0);
     s_volume = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 0);
     s_track = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_TITLE_X, 11);
     s_artist = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_TITLE_X, 27);
-    s_elapsed = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 45);
-    s_duration = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 45);
-    lv_obj_t *source = add_label(screen, "CLOUD", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, -1);
-    s_track_count = add_label(screen, "", LV_ALIGN_BOTTOM_RIGHT, -UI_MARGIN, -1);
-    s_status = add_label(screen, "", LV_ALIGN_BOTTOM_MID, 0, -1);
+    s_elapsed = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 44);
+    s_duration = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 44);
+    s_track_count = add_label(screen, "", LV_ALIGN_BOTTOM_RIGHT, -UI_MARGIN, 0);
+    s_status = add_label(screen, "", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, 0);
+    s_transport = add_label(screen, "", LV_ALIGN_BOTTOM_MID, 8, 0);
     s_artwork = lv_canvas_create(screen);
-    if (!tile || !rail || !source || !s_progress_fill || !s_progress_thumb || !s_mode ||
+    if (!tile || !rail || !s_progress_fill || !s_progress_thumb || !s_mode || !s_transport ||
         !s_track || !s_artist || !s_track_count || !s_artwork || !s_status ||
         !s_elapsed || !s_duration || !s_volume) {
         goto cleanup;
     }
-    lv_obj_set_style_text_font(s_volume, &lv_font_montserrat_10, 0);
-    lv_obj_set_style_text_font(source, &lv_font_montserrat_10, 0);
-    lv_obj_set_style_text_font(s_track_count, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_font(s_elapsed, &lv_font_unscii_8, 0);
+    lv_obj_set_style_text_font(s_duration, &lv_font_unscii_8, 0);
     lv_obj_set_size(s_track, UI_WIDTH - UI_TITLE_X - UI_MARGIN, 16);
     lv_label_set_long_mode(s_track, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_font(s_artist, &lv_font_montserrat_10, 0);
     lv_obj_set_size(s_artist, UI_WIDTH - UI_TITLE_X - UI_MARGIN, 12);
     lv_label_set_long_mode(s_artist, LV_LABEL_LONG_MODE_DOTS);
     lv_canvas_set_buffer(s_artwork, s_art_pixels, CLOUD_TRACK_ART_SIZE, CLOUD_TRACK_ART_SIZE,

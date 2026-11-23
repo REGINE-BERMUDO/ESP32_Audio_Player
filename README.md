@@ -15,7 +15,8 @@ song's title, artist, pixel artwork, playback progress, and volume.
 
 The player uses HTTP 206 to skip embedded metadata. If the hosted file changes,
 its version no longer matches and the server sends the new MP3 in full with HTTP 200.
-The OLED shows `OFFLN` while Wi-Fi reconnects and `LOAD` while waiting for audio data.
+The OLED shows `OFFLINE` while Wi-Fi is unavailable, `LOADING` when a track starts,
+and `BUFFERING` while a playing track waits for more audio data.
 If a stream drops, the player tries to resume at the next byte of the same file.
 If the server cannot resume the same file, tap Middle in track mode to play it again.
 
@@ -29,13 +30,13 @@ Double-click Middle to switch between `VOLUME` and `TRACK`.
 | `VOLUME` | Adjust by 1% or hold to repeat | Mute or unmute |
 | `TRACK` | Previous or next track | Play, pause, or resume |
 
-1. At startup, confirm `Risk It All`, `01/06`, and `20%` on the OLED.
+1. At startup, confirm `Risk It All`, `01/06`, and `VOL 20%` on the OLED.
 2. In track mode, tap Right while the song plays. Check that the title, artwork,
    and track number change, and the timer starts again from zero. Tap Left to return.
 3. Tap Middle to pause. Wait a few seconds and tap again to verify that the audio
    and timer resume from the same spot.
 4. In volume mode, mute, adjust the volume, then unmute. Confirm that playback
-   returns at the new level and the OLED reports it.
+   returns at the percentage displayed next to `MUTED`.
 
 # Pin(s) Diagram
 
