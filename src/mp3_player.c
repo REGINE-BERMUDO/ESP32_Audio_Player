@@ -20,6 +20,7 @@
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
+#include "wifi_connection.h"
 
 #define MINIMP3_IMPLEMENTATION
 #define MINIMP3_ONLY_MP3     /* drop layer 1/2 code */
@@ -32,9 +33,15 @@ static const char *TAG = "mp3_player";
 #define FILE_READ_AHEAD_BYTES (64 * 1024)
 #define HTTP_READ_AHEAD_BYTES (24 * 1024)  /* Leave internal RAM for Wi-Fi and TLS. */
 #define READ_CHUNK_BYTES     4096
+#define HTTP_READ_CHUNK_BYTES 1024
 #define HTTP_TIMEOUT_MS      5000
+#define HTTP_READ_TIMEOUT_MS 300
+#define HTTP_STALL_MS        4000
+#define HTTP_RECONNECT_MS    12000
+#define HTTP_RESUME_TIMEOUT_MS 2500
 #define HTTP_RETRY_DELAY_MS  250
 #define MP3_IN_BYTES         8192          /* decoder input window */
+#define MP3_LOOKAHEAD_BYTES  6144          /* Retain enough data to sync across frame boundaries. */
 #define MAX_PCM_FRAMES       1152          /* samples per channel in one MPEG-1 layer 3 frame */
 
 #define DECODER_STACK_BYTES  (24 * 1024)   /* minimp3 keeps large scratch data on the stack */
@@ -58,7 +65,10 @@ static const char *TAG = "mp3_player";
 typedef struct {
     int                  fd;
     esp_http_client_handle_t http;
+    char                 *url;
+    char                 http_etag[80];
     int64_t              http_range_start;
+    uint64_t             http_next_byte;
     StreamBufferHandle_t sb;
     SemaphoreHandle_t    reader_done;
     uint8_t             *chunk;       /* DMA-capable when reading from SD */
@@ -73,6 +83,7 @@ static int               s_pcm_gain;
 static atomic_bool       s_stop;
 static atomic_bool       s_playing;
 static atomic_bool       s_paused;
+static atomic_bool       s_buffering;
 /* Keep the volume and mute flag in one word for the audio and OLED tasks. */
 #define VOLUME_MUTED_BIT (1u << 7)
 static atomic_uint       s_volume_state = 80;
@@ -175,6 +186,11 @@ bool mp3_player_is_paused(void)
     return s_playing && s_paused;
 }
 
+bool mp3_player_is_buffering(void)
+{
+    return s_playing && s_buffering;
+}
+
 bool mp3_player_get_info(mp3_info_t *out)
 {
     return s_info_q && xQueuePeek(s_info_q, out, 0) == pdTRUE;
@@ -258,12 +274,39 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
 /* Reader task (core 0): file or HTTPS -> read-ahead stream buffer    */
 /* ------------------------------------------------------------------ */
 
-static int read_source(play_ctx_t *c)
+static esp_err_t open_https(play_ctx_t *c, const char *url, uint32_t offset,
+                            const char *etag, bool resume);
+
+static bool resume_https(play_ctx_t *c)
+{
+    if (c->http_next_byte == 0 || c->http_next_byte > UINT32_MAX || c->http_etag[0] != '"') {
+        return false;
+    }
+    char etag[sizeof(c->http_etag)];
+    strcpy(etag, c->http_etag);
+    esp_http_client_cleanup(c->http);
+    c->http = NULL;
+    s_buffering = true;
+
+    TickType_t start = xTaskGetTickCount();
+    while (!wifi_connection_is_ready() && !s_stop && !c->stop) {
+        if (xTaskGetTickCount() - start >= pdMS_TO_TICKS(HTTP_RECONNECT_MS)) {
+            return false;
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    if (s_stop || c->stop) {
+        return false;
+    }
+    return open_https(c, c->url, (uint32_t)c->http_next_byte, etag, true) == ESP_OK;
+}
+
+static int read_source(play_ctx_t *c, int chunk_bytes)
 {
     if (!c->http) {
-        return (int)read(c->fd, c->chunk, READ_CHUNK_BYTES);
+        return (int)read(c->fd, c->chunk, chunk_bytes);
     }
-    int count = esp_http_client_read(c->http, (char *)c->chunk, READ_CHUNK_BYTES);
+    int count = esp_http_client_read(c->http, (char *)c->chunk, chunk_bytes);
     if (count == 0 && !esp_http_client_is_complete_data_received(c->http)) {
         return -1;
     }
@@ -273,17 +316,42 @@ static int read_source(play_ctx_t *c)
 static void reader_task(void *arg)
 {
     play_ctx_t *c = arg;
+    const int chunk_bytes = c->url ? HTTP_READ_CHUNK_BYTES : READ_CHUNK_BYTES;
+    int64_t stalled_at_us = 0;
+    bool resumed_without_data = false;
 
     while (!c->stop && !s_stop) {
-        if (xStreamBufferSpacesAvailable(c->sb) >= READ_CHUNK_BYTES) {
-            int n = read_source(c);
+        if (xStreamBufferSpacesAvailable(c->sb) >= (size_t)chunk_bytes) {
+            int n = read_source(c, chunk_bytes);
+            if (c->stop || s_stop) {
+                break;
+            }
             if (n > 0) {
                 /* Space was checked above and only we add data, so this never blocks. */
                 xStreamBufferSend(c->sb, c->chunk, (size_t)n, 0);
+                c->http_next_byte += (unsigned)n;
+                s_buffering = false;
+                stalled_at_us = 0;
+                resumed_without_data = false;
                 continue;
             }
-            if (n < 0) {
-                ESP_LOGE(TAG, "%s read failed (%d)", c->http ? "HTTPS" : "File", n);
+            if (n == -ESP_ERR_HTTP_EAGAIN && wifi_connection_is_ready()) {
+                int64_t now_us = esp_timer_get_time();
+                stalled_at_us = stalled_at_us ? stalled_at_us : now_us;
+                if (xStreamBufferIsEmpty(c->sb)) {
+                    s_buffering = true;
+                }
+                if (now_us - stalled_at_us < HTTP_STALL_MS * 1000LL) {
+                    continue;
+                }
+            }
+            if (n < 0 && c->http && !resumed_without_data && resume_https(c)) {
+                resumed_without_data = true;
+                stalled_at_us = 0;
+                continue;
+            }
+            if (n < 0 && !c->stop && !s_stop) {
+                ESP_LOGE(TAG, "%s read failed (%d)", c->url ? "HTTPS" : "File", n);
             }
             c->eof = true;
             break;
@@ -291,6 +359,7 @@ static void reader_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
+    s_buffering = false;
     xSemaphoreGive(c->reader_done);
     vTaskDelete(NULL);
 }
@@ -309,7 +378,7 @@ static size_t stream_read_fully(play_ctx_t *c, uint8_t *dst, size_t len)
 {
     size_t got = 0;
     while (got < len && !s_stop) {
-        size_t n = xStreamBufferReceive(c->sb, dst + got, len - got, pdMS_TO_TICKS(200));
+        size_t n = xStreamBufferReceive(c->sb, dst + got, len - got, pdMS_TO_TICKS(50));
         got += n;
         if (n == 0 && drained(c)) {
             break;
@@ -364,8 +433,11 @@ static void decode_loop(play_ctx_t *c)
     skip_id3(c, in, &have);
 
     while (!s_stop) {
-        if (have < MP3_IN_BYTES) {
-            have += xStreamBufferReceive(c->sb, in + have, MP3_IN_BYTES - have, pdMS_TO_TICKS(100));
+        if (have < MP3_LOOKAHEAD_BYTES) {
+            have += stream_read_fully(c, in + have, MP3_LOOKAHEAD_BYTES - have);
+        }
+        if (s_stop) {
+            break;
         }
         if (have == 0) {
             if (drained(c)) break;
@@ -380,7 +452,7 @@ static void decode_loop(play_ctx_t *c)
         if (fi.frame_bytes == 0) {
             /* No complete frame in the window. */
             if (drained(c)) break;                 /* trailing garbage at end of file */
-            if (have == MP3_IN_BYTES) have = 0;    /* full window with no frame: resync */
+            if (have >= MP3_LOOKAHEAD_BYTES) have = 0; /* No frame in a full window: resync. */
             continue;
         }
 
@@ -446,6 +518,7 @@ out:
 static void ctx_free(play_ctx_t *c)
 {
     if (c->http)      esp_http_client_cleanup(c->http);
+    free(c->url);
     if (c->fd >= 0)   close(c->fd);
     if (c->chunk)     heap_caps_free(c->chunk);
     if (c->sb)        vStreamBufferDelete(c->sb);
@@ -490,10 +563,15 @@ static void decoder_task(void *arg)
 
 static esp_err_t on_http_header(esp_http_client_event_t *event)
 {
-    if (event->event_id == HTTP_EVENT_ON_HEADER &&
-        strcasecmp(event->header_key, "Content-Range") == 0 &&
-        strncmp(event->header_value, "bytes ", 6) == 0) {
-        play_ctx_t *c = event->user_data;
+    if (event->event_id != HTTP_EVENT_ON_HEADER || !event->header_key || !event->header_value) {
+        return ESP_OK;
+    }
+    play_ctx_t *c = event->user_data;
+    if (strcasecmp(event->header_key, "ETag") == 0 &&
+        strlen(event->header_value) < sizeof(c->http_etag)) {
+        strcpy(c->http_etag, event->header_value);
+    } else if (strcasecmp(event->header_key, "Content-Range") == 0 &&
+               strncmp(event->header_value, "bytes ", 6) == 0) {
         const char *value = event->header_value + 6;
         char *end;
         unsigned long long start = strtoull(value, &end, 10);
@@ -504,13 +582,15 @@ static esp_err_t on_http_header(esp_http_client_event_t *event)
     return ESP_OK;
 }
 
-static esp_err_t open_https(play_ctx_t *c, const char *url, uint32_t offset, const char *etag)
+static esp_err_t open_https(play_ctx_t *c, const char *url, uint32_t offset,
+                            const char *etag, bool resume)
 {
     c->http_range_start = -1;
+    c->http_etag[0] = '\0';
     esp_http_client_config_t config = {
         .url = url,
         .crt_bundle_attach = esp_crt_bundle_attach,
-        .timeout_ms = HTTP_TIMEOUT_MS,
+        .timeout_ms = resume ? HTTP_RESUME_TIMEOUT_MS : HTTP_TIMEOUT_MS,
         .event_handler = on_http_header,
         .user_data = c,
     };
@@ -526,10 +606,18 @@ static esp_err_t open_https(play_ctx_t *c, const char *url, uint32_t offset, con
     int64_t length = esp_http_client_fetch_headers(c->http);
     int status = esp_http_client_get_status_code(c->http);
     bool requested_range = offset && status == 206 && c->http_range_start == offset;
-    ESP_RETURN_ON_FALSE(length >= 0 && (status == 200 || requested_range), ESP_ERR_INVALID_RESPONSE,
+    bool valid_body = length > 0 || (length == 0 && esp_http_client_is_chunked_response(c->http));
+    bool valid_response = resume ? (requested_range && strcmp(etag, c->http_etag) == 0)
+                                 : (status == 200 || requested_range);
+    ESP_RETURN_ON_FALSE(valid_body && valid_response, ESP_ERR_INVALID_RESPONSE,
                         TAG, "HTTPS response %d (body length %lld)", status, (long long)length);
+    ESP_RETURN_ON_ERROR(esp_http_client_set_timeout_ms(c->http, HTTP_READ_TIMEOUT_MS),
+                        TAG, "Set HTTPS read timeout");
+    c->http_next_byte = requested_range ? offset : 0;
     ESP_LOGI(TAG, "HTTPS stream accepted (HTTP %d)", status);
-    if (requested_range) {
+    if (resume) {
+        ESP_LOGI(TAG, "Resumed HTTPS stream at byte %lu", (unsigned long)offset);
+    } else if (requested_range) {
         ESP_LOGI(TAG, "Skipped %lu metadata bytes on the server", (unsigned long)offset);
     }
     return ESP_OK;
@@ -552,14 +640,19 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     atomic_init(&c->eof, false);
     atomic_init(&c->stop, false);
     if (use_https) {
-        esp_err_t err = open_https(c, location, offset, etag);
+        c->url = strdup(location);
+        if (!c->url) {
+            ctx_free(c);
+            return ESP_ERR_NO_MEM;
+        }
+        esp_err_t err = open_https(c, c->url, offset, etag, false);
         if (err == ESP_ERR_HTTP_CONNECT) {
             /* A failed connection may leave transport state inside the client. */
             esp_http_client_cleanup(c->http);
             c->http = NULL;
             ESP_LOGW(TAG, "HTTPS connection failed; retrying once");
             vTaskDelay(pdMS_TO_TICKS(HTTP_RETRY_DELAY_MS));
-            err = open_https(c, location, offset, etag);
+            err = open_https(c, c->url, offset, etag, false);
         }
         if (err != ESP_OK) {
             ctx_free(c);
@@ -574,7 +667,7 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
         }
     }
 
-    c->chunk       = use_https ? malloc(READ_CHUNK_BYTES)
+    c->chunk       = use_https ? malloc(HTTP_READ_CHUNK_BYTES)
                                : heap_caps_malloc(READ_CHUNK_BYTES, MALLOC_CAP_DMA);
     c->sb          = xStreamBufferCreate(use_https ? HTTP_READ_AHEAD_BYTES
                                                   : FILE_READ_AHEAD_BYTES, 1);
@@ -586,6 +679,7 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
 
     s_stop = false;
     s_paused = false;
+    s_buffering = false;
     xQueueReset(s_info_q);
     s_playing = true;
 

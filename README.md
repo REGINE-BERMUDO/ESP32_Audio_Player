@@ -15,6 +15,9 @@ song's title, pixel artwork, playlist position, elapsed time, and volume.
 
 The player uses HTTP 206 to skip embedded metadata. If the hosted file changes,
 its version no longer matches and the server sends the new MP3 in full with HTTP 200.
+The OLED shows `OFFLN` while Wi-Fi reconnects and `LOAD` while waiting for audio data.
+If a stream drops, the player tries to resume at the next byte of the same file.
+If the server cannot resume the same file, tap Middle in track mode to play it again.
 
 ## Controls and lab check
 

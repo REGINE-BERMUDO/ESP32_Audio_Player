@@ -36,6 +36,7 @@ bool mp3_player_is_playing();
 /* Pause or resume the active track while retaining its decoder and stream. */
 esp_err_t mp3_player_set_paused(bool paused);
 bool mp3_player_is_paused(void);
+bool mp3_player_is_buffering(void);
 void mp3_player_set_volume(int percent);   /* 0..100 */
 int mp3_player_get_volume(void);
 mp3_volume_state_t mp3_player_get_volume_state(void);

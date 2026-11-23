@@ -134,7 +134,7 @@ static void update_now_playing(lv_timer_t *timer)
         status = "PAUSE";
     } else if (!wifi_connection_is_ready()) {
         status = "OFFLN";
-    } else if (s_loading || (playing && !have_info)) {
+    } else if (s_loading || mp3_player_is_buffering() || (playing && !have_info)) {
         status = "LOAD";
     } else if (playing) {
         status = "PLAY";
