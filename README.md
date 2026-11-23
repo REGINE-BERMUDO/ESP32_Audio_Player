@@ -1,7 +1,7 @@
 # Description
 
 Pocket Player streams a six-track MP3 library over Wi-Fi. A 128×64 OLED shows each
-song's title, pixel artwork, playlist position, elapsed time, and volume.
+song's title, artist, pixel artwork, playback progress, and volume.
 
 ## Cloud playback test
 
@@ -22,14 +22,14 @@ If the server cannot resume the same file, tap Middle in track mode to play it a
 ## Controls and lab check
 
 Wire each button between its pin and ground. Left uses GPIO32, Middle GPIO33, and Right GPIO13.
-Double-click Middle to switch between `CLOUD VOL` and `CLOUD TRK`.
+Double-click Middle to switch between `VOLUME` and `TRACK`.
 
 | OLED mode | Left and Right | Middle tap |
 | --- | --- | --- |
-| `CLOUD VOL` | Adjust by 1% or hold to repeat | Mute or unmute |
-| `CLOUD TRK` | Previous or next track | Play, pause, or resume |
+| `VOLUME` | Adjust by 1% or hold to repeat | Mute or unmute |
+| `TRACK` | Previous or next track | Play, pause, or resume |
 
-1. At startup, confirm `Risk It All`, `01/06`, and `VOL 20%` on the OLED.
+1. At startup, confirm `Risk It All`, `01/06`, and `20%` on the OLED.
 2. In track mode, tap Right while the song plays. Check that the title, artwork,
    and track number change, and the timer starts again from zero. Tap Left to return.
 3. Tap Middle to pause. Wait a few seconds and tap again to verify that the audio

@@ -18,14 +18,17 @@
 #define UI_WIDTH 128
 #define UI_HEIGHT 64
 #define UI_MARGIN 4
-#define UI_ART_X 5
-#define UI_TITLE_X 27
+#define UI_TILE_SIZE 24
+#define UI_TITLE_X 34
+#define UI_PROGRESS_WIDTH (UI_WIDTH - 2 * UI_MARGIN)
+#define UI_THUMB_WIDTH 3
 
 static const char *TAG = "PlayerUI";
 static TaskHandle_t s_ui_task;
 static atomic_uint s_track_index;
 static atomic_bool s_loading;
 static lv_obj_t *s_track;
+static lv_obj_t *s_artist;
 static lv_obj_t *s_track_count;
 static lv_obj_t *s_artwork;
 static size_t s_drawn_track;
@@ -33,7 +36,11 @@ _Alignas(4) static uint8_t s_art_pixels[CLOUD_TRACK_ART_SIZE * CLOUD_TRACK_ART_S
 static lv_obj_t *s_mode;
 static lv_obj_t *s_status;
 static lv_obj_t *s_elapsed;
+static lv_obj_t *s_duration;
 static lv_obj_t *s_volume;
+static lv_obj_t *s_progress_fill;
+static lv_obj_t *s_progress_thumb;
+static uint32_t s_drawn_progress;
 _Alignas(4) static uint8_t s_draw_buffer[UI_WIDTH * UI_HEIGHT];
 static uint8_t s_oled_frame[UI_WIDTH * UI_HEIGHT / 8];
 
@@ -90,13 +97,43 @@ static void update_label(lv_obj_t *label, const char *text)
     }
 }
 
+static lv_obj_t *add_block(lv_obj_t *screen, int x, int y, int width, int height, int radius)
+{
+    lv_obj_t *block = lv_obj_create(screen);
+    if (block) {
+        lv_obj_remove_style_all(block);
+        lv_obj_set_pos(block, x, y);
+        lv_obj_set_size(block, width, height);
+        lv_obj_set_style_radius(block, radius, 0);
+        lv_obj_set_style_bg_color(block, lv_color_white(), 0);
+        lv_obj_set_style_bg_opa(block, LV_OPA_COVER, 0);
+    }
+    return block;
+}
+
+static void update_time(lv_obj_t *label, uint32_t ms)
+{
+    unsigned seconds = ms / 1000u;
+    char text[16];
+    snprintf(text, sizeof(text), "%u:%02u", seconds / 60u, seconds % 60u);
+    update_label(label, text);
+}
+
 static void update_track(size_t index)
 {
     if (index == s_drawn_track) {
         return;
     }
     const cloud_track_t *track = cloud_playlist_track(index);
+    lv_point_t title_size;
+    lv_text_get_size(&title_size, track->title, &lv_font_montserrat_14, 0, 0,
+                     LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
+    const lv_font_t *title_font = title_size.x > UI_WIDTH - UI_TITLE_X - UI_MARGIN
+                                 ? &lv_font_montserrat_12 : &lv_font_montserrat_14;
+    lv_obj_set_style_text_font(s_track, title_font, 0);
     update_label(s_track, track->title);
+    update_label(s_artist, track->artist);
+    update_time(s_duration, track->duration_ms);
     char count[16];
     snprintf(count, sizeof(count), "%02u/%02u", (unsigned)(index + 1),
              (unsigned)cloud_playlist_count());
@@ -106,38 +143,62 @@ static void update_track(size_t index)
         for (unsigned x = 0; x < CLOUD_TRACK_ART_SIZE; x++) {
             bool lit = track->artwork[y] & (UINT16_C(0x8000) >> x);
             lv_canvas_set_px(s_artwork, (int32_t)x, (int32_t)y,
-                             lit ? lv_color_white() : lv_color_black(), LV_OPA_COVER);
+                             lit ? lv_color_black() : lv_color_white(), LV_OPA_COVER);
         }
     }
     s_drawn_track = index;
 }
 
+static void update_progress(uint32_t elapsed_ms, uint32_t total_ms)
+{
+    const unsigned travel = UI_PROGRESS_WIDTH - UI_THUMB_WIDTH;
+    if (elapsed_ms > total_ms) {
+        elapsed_ms = total_ms;
+    }
+    update_time(s_elapsed, elapsed_ms);
+    unsigned progress = total_ms ? (unsigned)((uint64_t)elapsed_ms * travel / total_ms) : 0;
+    if (progress != s_drawn_progress) {
+        lv_obj_set_width(s_progress_fill, progress + 1);
+        lv_obj_set_x(s_progress_thumb, UI_MARGIN + progress);
+        s_drawn_progress = progress;
+    }
+}
+
 static void update_now_playing(lv_timer_t *timer)
 {
     (void)timer;
-    update_track(s_track_index);
+    size_t index = s_track_index;
+    update_track(index);
     mp3_info_t info;
     bool playing = mp3_player_is_playing();
     bool paused = mp3_player_is_paused();
     bool have_info = mp3_player_get_info(&info);
-    unsigned seconds = have_info ? info.elapsed_ms / 1000u : 0u;
-
+    update_progress(have_info ? info.elapsed_ms : 0, cloud_playlist_track(index)->duration_ms);
     char text[16];
-    snprintf(text, sizeof(text), "%02u:%02u", seconds / 60u, seconds % 60u);
-    update_label(s_elapsed, text);
     mp3_volume_state_t volume = mp3_player_get_volume_state();
-    snprintf(text, sizeof(text), "%s %d%%", volume.muted ? "MUTE" : "VOL", volume.percent);
+    snprintf(text, sizeof(text), "%s%d%%", volume.muted ? "MUTE " : "", volume.percent);
     update_label(s_volume, text);
-    update_label(s_mode, player_buttons_volume_mode() ? "CLOUD VOL" : "CLOUD TRK");
+    bool volume_mode = player_buttons_volume_mode();
+    update_label(s_mode, volume_mode ? "VOLUME" : "TRACK");
+    bool ready = wifi_connection_is_ready();
+    bool loading = !paused && (s_loading || mp3_player_is_buffering() || (playing && !have_info));
     const char *status = "IDLE";
-    if (paused) {
+    const lv_font_t *status_font = &lv_font_unscii_8;
+    if (!volume_mode && ready && !loading) {
+        status_font = &lv_font_montserrat_10;
+        status = playing && !paused ? LV_SYMBOL_PREV " " LV_SYMBOL_PAUSE " " LV_SYMBOL_NEXT
+                                    : LV_SYMBOL_PREV " " LV_SYMBOL_PLAY " " LV_SYMBOL_NEXT;
+    } else if (paused) {
         status = "PAUSE";
-    } else if (!wifi_connection_is_ready()) {
+    } else if (!ready) {
         status = "OFFLN";
-    } else if (s_loading || mp3_player_is_buffering() || (playing && !have_info)) {
+    } else if (loading) {
         status = "LOAD";
     } else if (playing) {
         status = "PLAY";
+    }
+    if (lv_obj_get_style_text_font(s_status, LV_PART_MAIN) != status_font) {
+        lv_obj_set_style_text_font(s_status, status_font, 0);
     }
     update_label(s_status, status);
 }
@@ -174,38 +235,40 @@ esp_err_t player_ui_start(void)
     lv_obj_t *screen = lv_display_get_screen_active(display);
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
-    const int divider_rows[] = {13, 50};
-    for (size_t i = 0; i < sizeof(divider_rows) / sizeof(divider_rows[0]); i++) {
-        lv_obj_t *divider = lv_obj_create(screen);
-        if (!divider) {
-            goto cleanup;
-        }
-        lv_obj_remove_style_all(divider);
-        lv_obj_set_size(divider, UI_WIDTH - 2 * UI_MARGIN, 1);
-        lv_obj_set_pos(divider, UI_MARGIN, divider_rows[i]);
-        lv_obj_set_style_bg_color(divider, lv_color_white(), 0);
-        lv_obj_set_style_bg_opa(divider, LV_OPA_COVER, 0);
-    }
+    lv_obj_t *tile = add_block(screen, UI_MARGIN, 12, UI_TILE_SIZE, UI_TILE_SIZE, 3);
+    lv_obj_t *rail = add_block(screen, UI_MARGIN, 41, UI_PROGRESS_WIDTH, 1, 0);
+    s_progress_fill = add_block(screen, UI_MARGIN, 40, 1, 3, 0);
+    s_progress_thumb = add_block(screen, UI_MARGIN, 39, UI_THUMB_WIDTH, 5, 1);
 
-    s_mode = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 2);
-    s_track = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_TITLE_X, 20);
-    s_track_count = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 40);
+    s_mode = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 1);
+    s_volume = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 0);
+    s_track = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_TITLE_X, 11);
+    s_artist = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_TITLE_X, 27);
+    s_elapsed = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 45);
+    s_duration = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 45);
+    lv_obj_t *source = add_label(screen, "CLOUD", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, -1);
+    s_track_count = add_label(screen, "", LV_ALIGN_BOTTOM_RIGHT, -UI_MARGIN, -1);
+    s_status = add_label(screen, "", LV_ALIGN_BOTTOM_MID, 0, -1);
     s_artwork = lv_canvas_create(screen);
-    s_status = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 2);
-    s_elapsed = add_label(screen, "", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, -2);
-    s_volume = add_label(screen, "", LV_ALIGN_BOTTOM_RIGHT, -UI_MARGIN, -2);
-    if (!s_mode || !s_track || !s_track_count || !s_artwork || !s_status ||
-        !s_elapsed || !s_volume) {
+    if (!tile || !rail || !source || !s_progress_fill || !s_progress_thumb || !s_mode ||
+        !s_track || !s_artist || !s_track_count || !s_artwork || !s_status ||
+        !s_elapsed || !s_duration || !s_volume) {
         goto cleanup;
     }
-    lv_obj_set_size(s_track, UI_WIDTH - UI_TITLE_X - UI_MARGIN, 18);
-    lv_label_set_long_mode(s_track, LV_LABEL_LONG_MODE_DOTS);
+    lv_obj_set_style_text_font(s_volume, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_font(source, &lv_font_montserrat_10, 0);
+    lv_obj_set_style_text_font(s_track_count, &lv_font_montserrat_10, 0);
+    lv_obj_set_size(s_track, UI_WIDTH - UI_TITLE_X - UI_MARGIN, 16);
+    lv_label_set_long_mode(s_track, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+    lv_obj_set_style_text_font(s_artist, &lv_font_montserrat_10, 0);
+    lv_obj_set_size(s_artist, UI_WIDTH - UI_TITLE_X - UI_MARGIN, 12);
+    lv_label_set_long_mode(s_artist, LV_LABEL_LONG_MODE_DOTS);
     lv_canvas_set_buffer(s_artwork, s_art_pixels, CLOUD_TRACK_ART_SIZE, CLOUD_TRACK_ART_SIZE,
                          LV_COLOR_FORMAT_L8);
-    lv_obj_set_pos(s_artwork, UI_ART_X, 23);
-    lv_obj_set_style_outline_width(s_artwork, 1, 0);
-    lv_obj_set_style_outline_color(s_artwork, lv_color_white(), 0);
+    const int art_inset = (UI_TILE_SIZE - CLOUD_TRACK_ART_SIZE) / 2;
+    lv_obj_set_pos(s_artwork, UI_MARGIN + art_inset, 12 + art_inset);
     s_drawn_track = SIZE_MAX;
+    s_drawn_progress = UINT32_MAX;
     update_now_playing(NULL);
 
     lv_timer_t *timer = lv_timer_create(update_now_playing, 100, NULL);
