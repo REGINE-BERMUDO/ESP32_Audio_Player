@@ -1,23 +1,49 @@
 #include "wifi_connection.h"
 
+#include <stdatomic.h>
 #include <string.h>
 
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "nvs_flash.h"
 
 #define WIFI_READY BIT0
-#define WIFI_FAILED BIT1
-#define WIFI_RETRY_LIMIT 3
+#define RETRY_BASE_US 250000ULL
+#define RETRY_MAX_SHIFT 5
 
 static const char *TAG = "WifiConnection";
 static StaticEventGroup_t s_event_storage;
 static EventGroupHandle_t s_events;
-static unsigned s_retries;
+static atomic_uint s_retries;
+static esp_timer_handle_t s_reconnect_timer;
+
+bool wifi_connection_is_ready(void)
+{
+    return s_events && (xEventGroupGetBits(s_events) & WIFI_READY);
+}
+
+static void schedule_reconnect(void)
+{
+    unsigned attempt = atomic_fetch_add(&s_retries, 1);
+    unsigned shift = attempt < RETRY_MAX_SHIFT ? attempt : RETRY_MAX_SHIFT;
+    esp_err_t err = esp_timer_start_once(s_reconnect_timer, RETRY_BASE_US << shift);
+    if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "Could not schedule reconnect: %s", esp_err_to_name(err));
+    }
+}
+
+static void try_connect(void *arg)
+{
+    (void)arg;
+    if (!wifi_connection_is_ready() && esp_wifi_connect() != ESP_OK) {
+        schedule_reconnect();
+    }
+}
 
 static void on_network_event(void *arg, esp_event_base_t base,
                              int32_t id, void *data)
@@ -25,35 +51,31 @@ static void on_network_event(void *arg, esp_event_base_t base,
     (void)arg;
 
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (esp_wifi_connect() != ESP_OK) {
-            xEventGroupSetBits(s_events, WIFI_FAILED);
-        }
+        try_connect(NULL);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *event = data;
         xEventGroupClearBits(s_events, WIFI_READY);
         ESP_LOGW(TAG, "Disconnected (reason %u)", (unsigned)event->reason);
-        if (s_retries < WIFI_RETRY_LIMIT) {
-            s_retries++;
-            if (esp_wifi_connect() == ESP_OK) {
-                return;
-            }
-        }
-        xEventGroupSetBits(s_events, WIFI_FAILED);
+        schedule_reconnect();
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        s_retries = 0;
         xEventGroupSetBits(s_events, WIFI_READY);
+        s_retries = 0;
+        esp_timer_stop(s_reconnect_timer);
+        ESP_LOGI(TAG, "Wi-Fi connected");
     }
 }
 
-esp_err_t wifi_connection_connect(const char *ssid, const char *password)
+esp_err_t wifi_connection_start(const char *ssid, const char *password)
 {
     wifi_config_t station = {0};
     ESP_RETURN_ON_FALSE(ssid && ssid[0] && password, ESP_ERR_INVALID_ARG, TAG,
                         "Set your network in include/wifi_credentials.h");
     size_t ssid_len = strlen(ssid);
     size_t password_len = strlen(password);
+    bool valid_password = password_len == 0 || (password_len >= 8 && password_len < 64) ||
+                          (password_len == 64 && strspn(password, "0123456789abcdefABCDEF") == 64);
     ESP_RETURN_ON_FALSE(ssid_len > 0 && ssid_len <= sizeof(station.sta.ssid)
-                        && password_len < sizeof(station.sta.password),
+                        && valid_password,
                         ESP_ERR_INVALID_ARG, TAG, "Invalid credential length");
     memcpy(station.sta.ssid, ssid, ssid_len);
     memcpy(station.sta.password, password, password_len);
@@ -70,22 +92,22 @@ esp_err_t wifi_connection_connect(const char *ssid, const char *password)
     ESP_RETURN_ON_ERROR(esp_wifi_set_storage(WIFI_STORAGE_RAM), TAG, "Set Wi-Fi storage");
     ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "Set station mode");
     ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &station), TAG, "Set station credentials");
+    esp_err_t err = esp_wifi_set_ps(WIFI_PS_NONE);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "Could not disable Wi-Fi modem sleep: %s", esp_err_to_name(err));
+    }
 
     s_events = xEventGroupCreateStatic(&s_event_storage);
+    const esp_timer_create_args_t timer = {
+        .callback = try_connect,
+        .name = "wifi_retry",
+    };
+    ESP_RETURN_ON_ERROR(esp_timer_create(&timer, &s_reconnect_timer), TAG, "Create reconnect timer");
     ESP_RETURN_ON_ERROR(esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                                   on_network_event, NULL),
                         TAG, "Register Wi-Fi events");
     ESP_RETURN_ON_ERROR(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                   on_network_event, NULL),
                         TAG, "Register IP event");
-    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "Start Wi-Fi");
-
-    ESP_LOGI(TAG, "Waiting for a Wi-Fi IP address");
-    EventBits_t bits = xEventGroupWaitBits(s_events, WIFI_READY | WIFI_FAILED,
-                                          pdFALSE, pdFALSE, pdMS_TO_TICKS(20000));
-    if (bits & WIFI_READY) {
-        ESP_LOGI(TAG, "Wi-Fi connected");
-        return ESP_OK;
-    }
-    return (bits & WIFI_FAILED) ? ESP_FAIL : ESP_ERR_TIMEOUT;
+    return esp_wifi_start();
 }

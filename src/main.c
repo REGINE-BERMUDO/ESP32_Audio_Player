@@ -15,13 +15,16 @@
 #endif
 
 #define STARTUP_VOLUME 20
+#define WAIT_FOR_WIFI_MS 100
 
 static const char *TAG = "Main";
 
 static void play_track(size_t index)
 {
     const cloud_track_t *track = cloud_playlist_track(index);
+    player_ui_set_loading(true);
     esp_err_t err = mp3_player_start_url_at(track->url, track->audio_offset, track->etag);
+    player_ui_set_loading(false);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Could not play %s: %s", track->title, esp_err_to_name(err));
     }
@@ -30,10 +33,24 @@ static void play_track(size_t index)
 static void run_playlist(bool controls_available)
 {
     size_t selected = 0;
-    play_track(selected);
+    bool pending_play = true;
 
-    player_track_action_t action;
-    while (controls_available && player_buttons_wait_track_action(&action)) {
+    for (;;) {
+        if (pending_play && wifi_connection_is_ready()) {
+            pending_play = false;
+            play_track(selected);
+        }
+        if (!controls_available) {
+            if (!pending_play) {
+                return;
+            }
+            vTaskDelay(pdMS_TO_TICKS(WAIT_FOR_WIFI_MS));
+            continue;
+        }
+        player_track_action_t action;
+        if (!player_buttons_wait_track_action(&action, pending_play ? WAIT_FOR_WIFI_MS : UINT32_MAX)) {
+            continue;
+        }
         if (action == PLAYER_TRACK_TOGGLE) {
             if (mp3_player_is_playing()) {
                 bool paused = !mp3_player_is_paused();
@@ -42,12 +59,12 @@ static void run_playlist(bool controls_available)
                 }
             } else {
                 mp3_player_reset_info();
-                play_track(selected);
+                pending_play = !pending_play;
             }
             continue;
         }
 
-        bool autoplay = mp3_player_is_playing() && !mp3_player_is_paused();
+        pending_play = pending_play || (mp3_player_is_playing() && !mp3_player_is_paused());
         mp3_player_stop();
         while (mp3_player_is_playing()) {
             vTaskDelay(pdMS_TO_TICKS(20));
@@ -56,18 +73,14 @@ static void run_playlist(bool controls_available)
         size_t count = cloud_playlist_count();
         selected = action == PLAYER_TRACK_NEXT ? (selected + 1) % count : (selected + count - 1) % count;
         player_ui_select_track(selected);
-        if (autoplay) {
-            play_track(selected);
-        }
     }
 }
 
 void app_main(void)
 {
-    esp_err_t err = wifi_connection_connect(POCKET_WIFI_SSID, POCKET_WIFI_PASSWORD);
+    esp_err_t err = wifi_connection_start(POCKET_WIFI_SSID, POCKET_WIFI_PASSWORD);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Wi-Fi connection failed: %s", esp_err_to_name(err));
-        return;
+        ESP_LOGE(TAG, "Wi-Fi setup failed: %s", esp_err_to_name(err));
     }
 
     err = mp3_player_init(GPIO_NUM_27, GPIO_NUM_25, GPIO_NUM_26);  /* BCLK, WS, DOUT */

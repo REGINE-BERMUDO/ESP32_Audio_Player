@@ -81,9 +81,10 @@ bool player_buttons_volume_mode(void)
     return s_volume_mode;
 }
 
-bool player_buttons_wait_track_action(player_track_action_t *action)
+bool player_buttons_wait_track_action(player_track_action_t *action, uint32_t timeout_ms)
 {
-    return s_track_actions && xQueueReceive(s_track_actions, action, portMAX_DELAY) == pdTRUE;
+    TickType_t wait = timeout_ms == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(timeout_ms);
+    return s_track_actions && xQueueReceive(s_track_actions, action, wait) == pdTRUE;
 }
 
 static void send_track_action(player_track_action_t action)

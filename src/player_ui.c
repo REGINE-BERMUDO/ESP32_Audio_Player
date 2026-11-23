@@ -13,6 +13,7 @@
 #include "mp3_player.h"
 #include "oled_display.h"
 #include "player_buttons.h"
+#include "wifi_connection.h"
 
 #define UI_WIDTH 128
 #define UI_HEIGHT 64
@@ -23,6 +24,7 @@
 static const char *TAG = "PlayerUI";
 static TaskHandle_t s_ui_task;
 static atomic_uint s_track_index;
+static atomic_bool s_loading;
 static lv_obj_t *s_track;
 static lv_obj_t *s_track_count;
 static lv_obj_t *s_artwork;
@@ -127,7 +129,22 @@ static void update_now_playing(lv_timer_t *timer)
     snprintf(text, sizeof(text), "%s %d%%", volume.muted ? "MUTE" : "VOL", volume.percent);
     update_label(s_volume, text);
     update_label(s_mode, player_buttons_volume_mode() ? "CLOUD VOL" : "CLOUD TRK");
-    update_label(s_status, paused ? "PAUSE" : playing ? (have_info ? "PLAY" : "WAIT") : "IDLE");
+    const char *status = "IDLE";
+    if (paused) {
+        status = "PAUSE";
+    } else if (!wifi_connection_is_ready()) {
+        status = "OFFLN";
+    } else if (s_loading || (playing && !have_info)) {
+        status = "LOAD";
+    } else if (playing) {
+        status = "PLAY";
+    }
+    update_label(s_status, status);
+}
+
+void player_ui_set_loading(bool loading)
+{
+    s_loading = loading;
 }
 
 void player_ui_select_track(size_t index)
