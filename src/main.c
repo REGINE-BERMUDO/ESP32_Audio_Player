@@ -11,10 +11,11 @@
 #include "wifi_credentials.example.h"
 #endif
 
-#define DEMO_URL "https://xavieryyyyyy.github.io/pocket-player-demo/demo.mp3"
-#define DEMO_TITLE "Cloud demo"
+#define DEMO_URL "https://xavieryyyyyy.github.io/pocket-player-demo/" \
+                 "Bruno%20Mars%20-%20Risk%20It%20All%20%5BOfficial%20Music%20Video%5D.mp3"
+#define DEMO_TITLE "Risk It All"
 #define DEMO_AUDIO_OFFSET 1641184
-#define DEMO_ETAG "\"6b02fc25-79c1a0\""
+#define DEMO_ETAG "\"6b038549-79c1a0\""
 #define STARTUP_VOLUME 20
 
 static const char *TAG = "Main";
