@@ -17,11 +17,17 @@
 #define UI_WIDTH 128
 #define UI_HEIGHT 64
 #define UI_MARGIN 4
+#define UI_ART_X 5
+#define UI_TITLE_X 27
 
 static const char *TAG = "PlayerUI";
 static TaskHandle_t s_ui_task;
 static atomic_uint s_track_index;
 static lv_obj_t *s_track;
+static lv_obj_t *s_track_count;
+static lv_obj_t *s_artwork;
+static size_t s_drawn_track;
+_Alignas(4) static uint8_t s_art_pixels[CLOUD_TRACK_ART_SIZE * CLOUD_TRACK_ART_SIZE];
 static lv_obj_t *s_mode;
 static lv_obj_t *s_status;
 static lv_obj_t *s_elapsed;
@@ -82,11 +88,32 @@ static void update_label(lv_obj_t *label, const char *text)
     }
 }
 
+static void update_track(size_t index)
+{
+    if (index == s_drawn_track) {
+        return;
+    }
+    const cloud_track_t *track = cloud_playlist_track(index);
+    update_label(s_track, track->title);
+    char count[16];
+    snprintf(count, sizeof(count), "%02u/%02u", (unsigned)(index + 1),
+             (unsigned)cloud_playlist_count());
+    update_label(s_track_count, count);
+
+    for (unsigned y = 0; y < CLOUD_TRACK_ART_SIZE; y++) {
+        for (unsigned x = 0; x < CLOUD_TRACK_ART_SIZE; x++) {
+            bool lit = track->artwork[y] & (UINT16_C(0x8000) >> x);
+            lv_canvas_set_px(s_artwork, (int32_t)x, (int32_t)y,
+                             lit ? lv_color_white() : lv_color_black(), LV_OPA_COVER);
+        }
+    }
+    s_drawn_track = index;
+}
+
 static void update_now_playing(lv_timer_t *timer)
 {
     (void)timer;
-    const cloud_track_t *track = cloud_playlist_track(s_track_index);
-    update_label(s_track, track->title);
+    update_track(s_track_index);
     mp3_info_t info;
     bool playing = mp3_player_is_playing();
     bool paused = mp3_player_is_paused();
@@ -144,15 +171,24 @@ esp_err_t player_ui_start(void)
     }
 
     s_mode = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_MARGIN, 2);
-    s_track = add_label(screen, "", LV_ALIGN_LEFT_MID, UI_MARGIN, 0);
+    s_track = add_label(screen, "", LV_ALIGN_TOP_LEFT, UI_TITLE_X, 20);
+    s_track_count = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 40);
+    s_artwork = lv_canvas_create(screen);
     s_status = add_label(screen, "", LV_ALIGN_TOP_RIGHT, -UI_MARGIN, 2);
     s_elapsed = add_label(screen, "", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, -2);
     s_volume = add_label(screen, "", LV_ALIGN_BOTTOM_RIGHT, -UI_MARGIN, -2);
-    if (!s_mode || !s_track || !s_status || !s_elapsed || !s_volume) {
+    if (!s_mode || !s_track || !s_track_count || !s_artwork || !s_status ||
+        !s_elapsed || !s_volume) {
         goto cleanup;
     }
-    lv_obj_set_size(s_track, UI_WIDTH - 2 * UI_MARGIN, 24);
+    lv_obj_set_size(s_track, UI_WIDTH - UI_TITLE_X - UI_MARGIN, 18);
     lv_label_set_long_mode(s_track, LV_LABEL_LONG_MODE_DOTS);
+    lv_canvas_set_buffer(s_artwork, s_art_pixels, CLOUD_TRACK_ART_SIZE, CLOUD_TRACK_ART_SIZE,
+                         LV_COLOR_FORMAT_L8);
+    lv_obj_set_pos(s_artwork, UI_ART_X, 23);
+    lv_obj_set_style_outline_width(s_artwork, 1, 0);
+    lv_obj_set_style_outline_color(s_artwork, lv_color_white(), 0);
+    s_drawn_track = SIZE_MAX;
     update_now_playing(NULL);
 
     lv_timer_t *timer = lv_timer_create(update_now_playing, 100, NULL);

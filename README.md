@@ -1,6 +1,7 @@
 # Description
 
-This branch starts one cloud-hosted MP3 at 20% volume after Wi-Fi connects.
+Pocket Player streams a six-track MP3 library over Wi-Fi. A 128×64 OLED shows each
+song's title, pixel artwork, playlist position, elapsed time, and volume.
 
 ## Cloud playback test
 
@@ -12,13 +13,26 @@ This branch starts one cloud-hosted MP3 at 20% volume after Wi-Fi connects.
    `pio device monitor -b 115200`. Look for `Wi-Fi connected` and `First audio frame queued`,
    then listen for the track through the amplifier.
 
-The current demo uses HTTP 206 to skip embedded metadata. If the hosted file changes,
+The player uses HTTP 206 to skip embedded metadata. If the hosted file changes,
 its version no longer matches and the server sends the new MP3 in full with HTTP 200.
 
-Double-click the middle button to switch between `CLOUD VOL` and `CLOUD TRK`.
-In volume mode, Left and Right adjust volume and a middle tap toggles mute.
-In track mode, a middle tap pauses or resumes the current stream. The elapsed
-timer pauses with the audio. Left and Right are reserved for playlist navigation.
+## Controls and lab check
+
+Wire each button between its pin and ground. Left uses GPIO32, Middle GPIO33, and Right GPIO13.
+Double-click Middle to switch between `CLOUD VOL` and `CLOUD TRK`.
+
+| OLED mode | Left and Right | Middle tap |
+| --- | --- | --- |
+| `CLOUD VOL` | Adjust by 1% or hold to repeat | Mute or unmute |
+| `CLOUD TRK` | Previous or next track | Play, pause, or resume |
+
+1. At startup, confirm `Risk It All`, `01/06`, and `VOL 20%` on the OLED.
+2. In track mode, tap Right while the song plays. Check that the title, artwork,
+   and track number change, and the timer starts again from zero. Tap Left to return.
+3. Tap Middle to pause. Wait a few seconds and tap again to verify that the audio
+   and timer resume from the same spot.
+4. In volume mode, mute, adjust the volume, then unmute. Confirm that playback
+   returns at the new level and the OLED reports it.
 
 # Pin(s) Diagram
 
