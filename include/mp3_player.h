@@ -33,6 +33,8 @@ esp_err_t mp3_player_start_url_at(const char *url, uint32_t offset, const char *
 
 void mp3_player_stop();
 bool mp3_player_is_playing();
+/* Once playback is idle, consume its natural end-of-track notification. */
+bool mp3_player_take_completion(void);
 /* Pause or resume the active track while retaining its decoder and stream. */
 esp_err_t mp3_player_set_paused(bool paused);
 bool mp3_player_is_paused(void);

@@ -15,11 +15,12 @@
 #endif
 
 #define STARTUP_VOLUME 20
-#define WAIT_FOR_WIFI_MS 100
+#define PLAYLIST_POLL_MS 40
+#define TRACK_SETTLE_MS 200
 
 static const char *TAG = "Main";
 
-static void play_track(size_t index)
+static esp_err_t play_track(size_t index)
 {
     const cloud_track_t *track = cloud_playlist_track(index);
     player_ui_set_loading(true);
@@ -28,51 +29,82 @@ static void play_track(size_t index)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Could not play %s: %s", track->title, esp_err_to_name(err));
     }
+    return err;
 }
 
 static void run_playlist(bool controls_available)
 {
     size_t selected = 0;
+    const size_t count = cloud_playlist_count();
     bool pending_play = true;
+    bool navigating = false;
+    bool stopping = false;
+    TickType_t last_skip = 0;
+
+    if (count == 0) {
+        return;
+    }
 
     for (;;) {
-        if (pending_play && wifi_connection_is_ready()) {
-            pending_play = false;
-            play_track(selected);
-        }
-        if (!controls_available) {
-            if (!pending_play) {
-                return;
-            }
-            vTaskDelay(pdMS_TO_TICKS(WAIT_FOR_WIFI_MS));
-            continue;
-        }
         player_track_action_t action;
-        if (!player_buttons_wait_track_action(&action, pending_play ? WAIT_FOR_WIFI_MS : UINT32_MAX)) {
-            continue;
+        bool pressed = controls_available &&
+                       player_buttons_wait_track_action(&action, PLAYLIST_POLL_MS);
+        if (!controls_available) {
+            vTaskDelay(pdMS_TO_TICKS(PLAYLIST_POLL_MS));
         }
-        if (action == PLAYER_TRACK_TOGGLE) {
-            if (mp3_player_is_playing()) {
+
+        bool playing = mp3_player_is_playing();
+        bool completed = !playing && mp3_player_take_completion() && !stopping;
+        stopping = stopping && playing;
+
+        if (pressed && action == PLAYER_TRACK_TOGGLE) {
+            if (playing && !stopping) {
                 bool paused = !mp3_player_is_paused();
                 if (mp3_player_set_paused(paused) == ESP_OK) {
                     ESP_LOGI(TAG, "Playback %s", paused ? "paused" : "resumed");
                 }
             } else {
+                pending_play = !pending_play && !completed;
                 mp3_player_reset_info();
-                pending_play = !pending_play;
             }
             continue;
         }
-
-        pending_play = pending_play || (mp3_player_is_playing() && !mp3_player_is_paused());
-        mp3_player_stop();
-        while (mp3_player_is_playing()) {
-            vTaskDelay(pdMS_TO_TICKS(20));
+        if (pressed) {
+            if (playing && !stopping) {
+                pending_play = pending_play || !mp3_player_is_paused();
+                mp3_player_stop();
+                stopping = true;
+            }
+            pending_play = pending_play || completed;
+            selected = action == PLAYER_TRACK_NEXT ?
+                       (selected + 1) % count : (selected + count - 1) % count;
+            navigating = true;
+            last_skip = xTaskGetTickCount();
+            continue;
         }
-        mp3_player_reset_info();
-        size_t count = cloud_playlist_count();
-        selected = action == PLAYER_TRACK_NEXT ? (selected + 1) % count : (selected + count - 1) % count;
-        player_ui_select_track(selected);
+
+        if (playing) {
+            continue;
+        }
+        if (completed) {
+            selected = (selected + 1) % count;
+            pending_play = true;
+            mp3_player_reset_info();
+            player_ui_select_track(selected);
+        }
+        if (navigating) {
+            /* Let a burst of skips settle before opening another HTTPS stream. */
+            if (xTaskGetTickCount() - last_skip < pdMS_TO_TICKS(TRACK_SETTLE_MS)) {
+                continue;
+            }
+            navigating = false;
+            mp3_player_reset_info();
+            player_ui_select_track(selected);
+        }
+        if (pending_play && wifi_connection_is_ready()) {
+            esp_err_t err = play_track(selected);
+            pending_play = err != ESP_OK && !wifi_connection_is_ready();
+        }
     }
 }
 

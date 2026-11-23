@@ -73,6 +73,7 @@ typedef struct {
     SemaphoreHandle_t    reader_done;
     uint8_t             *chunk;       /* DMA-capable when reading from SD */
     atomic_bool          eof;         /* reader will produce no more bytes */
+    atomic_bool          read_error;
     atomic_bool          stop;        /* decoder tells the reader to quit */
 } play_ctx_t;
 
@@ -82,6 +83,7 @@ static bool              s_i2s_on;
 static int               s_pcm_gain;
 static atomic_bool       s_stop;
 static atomic_bool       s_playing;
+static atomic_bool       s_completed;
 static atomic_bool       s_paused;
 static atomic_bool       s_buffering;
 /* Keep the volume and mute flag in one word for the audio and OLED tasks. */
@@ -171,6 +173,11 @@ void mp3_player_toggle_mute(void)
 
 void mp3_player_stop()       { s_stop = true; }
 bool mp3_player_is_playing() { return s_playing; }
+
+bool mp3_player_take_completion(void)
+{
+    return atomic_exchange(&s_completed, false);
+}
 
 esp_err_t mp3_player_set_paused(bool paused)
 {
@@ -351,6 +358,7 @@ static void reader_task(void *arg)
                 continue;
             }
             if (n < 0 && !c->stop && !s_stop) {
+                c->read_error = true;
                 ESP_LOGE(TAG, "%s read failed (%d)", c->url ? "HTTPS" : "File", n);
             }
             c->eof = true;
@@ -413,8 +421,9 @@ static void skip_id3(play_ctx_t *c, uint8_t *in, size_t *have)
     }
 }
 
-static void decode_loop(play_ctx_t *c)
+static bool decode_loop(play_ctx_t *c)
 {
+    bool completed = false;
     mp3dec_t *dec = malloc(sizeof(*dec));
     uint8_t  *in  = malloc(MP3_IN_BYTES);
     int16_t  *pcm = malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t));
@@ -440,7 +449,10 @@ static void decode_loop(play_ctx_t *c)
             break;
         }
         if (have == 0) {
-            if (drained(c)) break;
+            if (drained(c)) {
+                completed = elapsed_us > 0 && !c->read_error;
+                break;
+            }
             continue;
         }
 
@@ -451,7 +463,10 @@ static void decode_loop(play_ctx_t *c)
 
         if (fi.frame_bytes == 0) {
             /* No complete frame in the window. */
-            if (drained(c)) break;                 /* trailing garbage at end of file */
+            if (drained(c)) {
+                completed = elapsed_us > 0 && !c->read_error;
+                break;  /* Trailing metadata may follow the last audio frame. */
+            }
             if (have >= MP3_LOOKAHEAD_BYTES) have = 0; /* No frame in a full window: resync. */
             continue;
         }
@@ -513,6 +528,7 @@ out:
     free(dec);
     free(in);
     free(pcm);
+    return completed;
 }
 
 static void ctx_free(play_ctx_t *c)
@@ -530,7 +546,7 @@ static void decoder_task(void *arg)
 {
     play_ctx_t *c = arg;
     s_pcm_gain = 0;
-    decode_loop(c);
+    bool completed = decode_loop(c);
 
     /* Stop the reader and wait for it to exit. */
     c->stop = true;
@@ -547,6 +563,7 @@ static void decoder_task(void *arg)
         if (err == ESP_OK) {
             s_i2s_on = false;
         } else {
+            completed = false;
             ESP_LOGE(TAG, "I2S shutdown failed: %s", esp_err_to_name(err));
         }
     }
@@ -555,6 +572,7 @@ static void decoder_task(void *arg)
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
     ctx_free(c);
+    s_completed = completed && !s_stop;
     s_playing = false;
     vTaskDelete(NULL);
 }
@@ -638,6 +656,7 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     }
     c->fd = -1;
     atomic_init(&c->eof, false);
+    atomic_init(&c->read_error, false);
     atomic_init(&c->stop, false);
     if (use_https) {
         c->url = strdup(location);
@@ -678,6 +697,7 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     }
 
     s_stop = false;
+    s_completed = false;
     s_paused = false;
     s_buffering = false;
     xQueueReset(s_info_q);
