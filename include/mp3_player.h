@@ -26,6 +26,9 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout);
  * two background tasks (SD reader on core 0, decoder + I2S on core 1). */
 esp_err_t mp3_player_start(const char *path);
 esp_err_t mp3_player_start_usb(unsigned slot);
+/* Route Bluetooth PCM from the WROOM through the same I2S speaker output. */
+esp_err_t mp3_player_start_bluetooth(void);
+bool mp3_player_bluetooth_active(void);
 
 /* Open an HTTPS MP3 stream, then decode it in the existing playback tasks. */
 esp_err_t mp3_player_start_url(const char *url);
