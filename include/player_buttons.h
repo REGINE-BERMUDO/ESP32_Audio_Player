@@ -10,6 +10,7 @@ typedef enum {
     PLAYER_TRACK_TOGGLE,
     PLAYER_TRACK_PREVIOUS,
     PLAYER_TRACK_NEXT,
+    PLAYER_CHANGE_SOURCE,
 } player_track_action_t;
 
 /* Start the three active-low buttons. Call once after audio setup. */

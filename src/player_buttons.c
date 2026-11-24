@@ -17,6 +17,7 @@
 #define HOLD_DELAY_MS 350
 #define REPEAT_MS 80
 #define DOUBLE_CLICK_MS 300
+#define SOURCE_HOLD_MS 800
 #define TRACK_ACTION_QUEUE_LENGTH 8
 
 enum {
@@ -122,22 +123,42 @@ static void middle_single_click(void)
 static void handle_middle(bool pressed, TickType_t now)
 {
     static bool pending;
-    static TickType_t first_press;
-    if (pending && now - first_press >= pdMS_TO_TICKS(DOUBLE_CLICK_MS)) {
+    static bool down, source_sent;
+    static TickType_t pressed_at, released_at;
+
+    if (pressed) {
+        down = true;
+        source_sent = false;
+        pressed_at = now;
+    }
+    if (down && s_buttons[BUTTON_MIDDLE].stable_pressed) {
+#if CONFIG_IDF_TARGET_ESP32S3
+        if (!source_sent && now - pressed_at >= pdMS_TO_TICKS(SOURCE_HOLD_MS)) {
+            source_sent = true;
+            pending = false;
+            send_track_action(PLAYER_CHANGE_SOURCE);
+        }
+#else
+        (void)pressed_at;
+#endif
+        return;
+    }
+
+    if (pending && now - released_at >= pdMS_TO_TICKS(DOUBLE_CLICK_MS)) {
         pending = false;
         middle_single_click();
     }
-    if (!pressed) {
-        return;
+    if (down && !source_sent) {
+        if (pending) {
+            pending = false;
+            s_volume_mode = !s_volume_mode;
+            ESP_LOGI(TAG, "Controls: %s", s_volume_mode ? "volume" : "playback");
+        } else {
+            pending = true;
+            released_at = now;
+        }
     }
-    if (pending) {
-        pending = false;
-        s_volume_mode = !s_volume_mode;
-        ESP_LOGI(TAG, "Controls: %s", s_volume_mode ? "volume" : "playback");
-    } else {
-        pending = true;
-        first_press = now;
-    }
+    down = false;
 }
 
 static void poll_buttons(void *arg)

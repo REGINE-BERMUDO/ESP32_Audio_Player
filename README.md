@@ -1,7 +1,67 @@
 # Description
 
-Pocket Player streams a six-track MP3 library over Wi-Fi. A 128×64 OLED shows each
-song's title, artist, pixel artwork, playback progress, and volume.
+Pocket Player plays MP3s from the cloud, onboard flash, or a USB-connected laptop.
+A 128×64 OLED shows each song's title, artist, pixel artwork, playback progress,
+and volume.
+
+## ESP32-S3 three-source player
+
+Use the `esp32s3` environment for the ESP32-S3-N16R8. Unplug USB before moving
+the signal wires. Connect the amplifier and OLED grounds to ESP32 ground.
+
+| Peripheral | Signal | ESP32-S3 pin |
+| --- | --- | --- |
+| MAX98357A | BCLK / LRC / DIN | GPIO4 / GPIO5 / GPIO6 |
+| SSD1306 | SDA / SCL | GPIO8 / GPIO9 |
+| Left / Middle / Right buttons | Other leg to GND | GPIO10 / GPIO11 / GPIO12 |
+
+Power the OLED from 3V3 and the MAX98357A from 5V. Wire the speaker across the
+amplifier's two speaker outputs. Keep GPIO19 and GPIO20 available for native USB.
+
+1. Upload the firmware with `pio run -e esp32s3 -t upload`.
+2. Hold Middle for about one second to cycle **CLOUD → SPIFFS → USB → CLOUD**.
+   The OLED appends `V` for volume controls or `T` for track controls. Double-click
+   Middle to switch between those controls.
+3. Power-cycle with Wi-Fi unavailable, then select **SPIFFS**. Verify that a local
+   track plays through to the next one. Select **USB** to try the laptop library
+   with the bridge running.
+
+### SPIFFS
+
+Put the compressed local copies in `data/`. Use MP3 at 56 kbps mono and omit
+embedded cover art. Aim for about 9.6 MB total for the full six-track playlist.
+Upload the music after the firmware with `pio run -e esp32s3 -t uploadfs`.
+This replaces the music partition. Reset the board if the files do not appear
+after upload.
+
+### USB library
+
+Put MP3 originals in `usb-music/`. Connect the S3's **native USB** port (often
+marked USB or OTG) to the laptop. Run the bridge with a Python interpreter that
+has PySerial installed. Replace `COM7` with the native USB COM port from
+`pio device list`.
+
+```powershell
+python tools/usb_library.py COM7 usb-music
+```
+
+PlatformIO's Python environment includes PySerial. Close the bridge before
+uploading or opening another program on that COM port. Use the USB-to-UART port
+for firmware logs if your board exposes it separately.
+
+### Track slots
+
+The two local libraries share the cloud track titles and artwork. Name the
+copies as listed below. Missing slots are skipped. Both music folders are Git-ignored.
+
+| File | Title |
+| --- | --- |
+| `track01.mp3` | Risk It All |
+| `track02.mp3` | Baby 123 |
+| `track03.mp3` | Closer |
+| `track04.mp3` | Na Para Bang |
+| `track05.mp3` | Alabang |
+| `track06.mp3` | Eyes Can't Lie |
 
 ## Cloud playback test
 

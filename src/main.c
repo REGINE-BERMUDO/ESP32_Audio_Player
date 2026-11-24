@@ -1,4 +1,3 @@
-#include "cloud_playlist.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -6,6 +5,7 @@
 #include "oled_display.h"
 #include "player_buttons.h"
 #include "player_pins.h"
+#include "player_sources.h"
 #include "player_ui.h"
 #include "wifi_connection.h"
 
@@ -18,33 +18,31 @@
 #define STARTUP_VOLUME 20
 #define PLAYLIST_POLL_MS 40
 #define TRACK_SETTLE_MS 200
+#define USB_RESCAN_MS 1000
 
 static const char *TAG = "Main";
 
-static esp_err_t play_track(size_t index)
+static esp_err_t play_track(player_source_t source, size_t index)
 {
-    const cloud_track_t *track = cloud_playlist_track(index);
     player_ui_set_loading(true);
-    esp_err_t err = mp3_player_start_url_at(track->url, track->audio_offset, track->etag);
+    esp_err_t err = player_source_play(source, index);
     player_ui_set_loading(false);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Could not play %s: %s", track->title, esp_err_to_name(err));
+        ESP_LOGE(TAG, "Could not play track %u: %s", (unsigned)index + 1, esp_err_to_name(err));
     }
     return err;
 }
 
-static void run_playlist(bool controls_available)
+static void run_playlist(bool controls_available, uint32_t tracks)
 {
+    player_source_t source = PLAYER_SOURCE_CLOUD;
     size_t selected = 0;
-    const size_t count = cloud_playlist_count();
     bool pending_play = true;
     bool navigating = false;
     bool stopping = false;
+    bool source_changed = false;
     TickType_t last_skip = 0;
-
-    if (count == 0) {
-        return;
-    }
+    TickType_t last_scan = 0;
 
     for (;;) {
         player_track_action_t action;
@@ -57,6 +55,21 @@ static void run_playlist(bool controls_available)
         bool playing = mp3_player_is_playing();
         bool completed = !playing && mp3_player_take_completion() && !stopping;
         stopping = stopping && playing;
+
+        if (pressed && action == PLAYER_CHANGE_SOURCE) {
+            if (playing && !stopping) {
+                mp3_player_stop();
+                stopping = true;
+            }
+            source = (source + 1) % PLAYER_SOURCE_COUNT;
+            tracks = 0;
+            selected = 0;
+            pending_play = true;
+            navigating = false;
+            source_changed = true;
+            player_ui_select_source(source, 0, 0);
+            continue;
+        }
 
         if (pressed && action == PLAYER_TRACK_TOGGLE) {
             if (playing && !stopping) {
@@ -71,6 +84,10 @@ static void run_playlist(bool controls_available)
             continue;
         }
         if (pressed) {
+            size_t count = (size_t)__builtin_popcount(tracks);
+            if (!count) {
+                continue;
+            }
             if (playing && !stopping) {
                 pending_play = pending_play || !mp3_player_is_paused();
                 mp3_player_stop();
@@ -87,24 +104,45 @@ static void run_playlist(bool controls_available)
         if (playing) {
             continue;
         }
+        TickType_t now = xTaskGetTickCount();
+        if (source_changed ||
+            (source == PLAYER_SOURCE_USB && !completed && (!pending_play || !tracks) &&
+             now - last_scan >= pdMS_TO_TICKS(USB_RESCAN_MS))) {
+            last_scan = now;
+            uint32_t scanned = player_source_scan(source);
+            if (source_changed || tracks != scanned) {
+                tracks = scanned;
+                selected = 0;
+                mp3_player_reset_info();
+                player_ui_select_source(source, tracks, selected);
+                completed = false;
+            }
+            source_changed = false;
+        }
+        size_t count = (size_t)__builtin_popcount(tracks);
+        if (!count) {
+            continue;
+        }
         if (completed) {
             selected = (selected + 1) % count;
             pending_play = true;
             mp3_player_reset_info();
-            player_ui_select_track(selected);
+            player_ui_select_source(source, tracks, selected);
         }
         if (navigating) {
             /* Let a burst of skips settle before opening another HTTPS stream. */
-            if (xTaskGetTickCount() - last_skip < pdMS_TO_TICKS(TRACK_SETTLE_MS)) {
+            if (now - last_skip < pdMS_TO_TICKS(TRACK_SETTLE_MS)) {
                 continue;
             }
             navigating = false;
             mp3_player_reset_info();
-            player_ui_select_track(selected);
+            player_ui_select_source(source, tracks, selected);
         }
-        if (pending_play && wifi_connection_is_ready()) {
-            esp_err_t err = play_track(selected);
-            pending_play = err != ESP_OK && !wifi_connection_is_ready();
+        bool ready = source != PLAYER_SOURCE_CLOUD || wifi_connection_is_ready();
+        if (pending_play && ready) {
+            esp_err_t err = play_track(source, player_source_track_index(tracks, selected));
+            pending_play = err != ESP_OK && source == PLAYER_SOURCE_CLOUD &&
+                           !wifi_connection_is_ready();
         }
     }
 }
@@ -122,6 +160,9 @@ void app_main(void)
         return;
     }
     mp3_player_set_volume(STARTUP_VOLUME);
+    player_sources_init();
+    uint32_t tracks = player_source_scan(PLAYER_SOURCE_CLOUD);
+    player_ui_select_source(PLAYER_SOURCE_CLOUD, tracks, 0);
     err = player_buttons_start();
     bool controls_available = err == ESP_OK;
     if (err != ESP_OK) {
@@ -136,5 +177,5 @@ void app_main(void)
         ESP_LOGW(TAG, "OLED unavailable: %s", esp_err_to_name(err));
     }
 
-    run_playlist(controls_available);
+    run_playlist(controls_available, tracks);
 }
