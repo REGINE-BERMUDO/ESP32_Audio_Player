@@ -3,7 +3,7 @@
 
 #if CONFIG_IDF_TARGET_ESP32S3
 #include <stdbool.h>
-#include <string.h>
+#include <stdatomic.h>
 #include "driver/usb_serial_jtag.h"
 #include "esp_crc.h"
 #include "freertos/FreeRTOS.h"
@@ -27,14 +27,28 @@ typedef struct {
 _Static_assert(sizeof(usb_request_t) == 16 && sizeof(usb_reply_t) == 12, "USB packet layout");
 
 static uint32_t s_sequence;
-static bool s_ready;
+static atomic_int s_status = USB_LIBRARY_UNAVAILABLE;
+
+usb_library_status_t usb_library_status(void)
+{
+    usb_library_status_t status = s_status;
+    if (status == USB_LIBRARY_UNAVAILABLE) {
+        return status;
+    }
+    if (!usb_serial_jtag_is_connected()) {
+        return USB_LIBRARY_WAIT_CABLE;
+    }
+    return status == USB_LIBRARY_WAIT_CABLE ? USB_LIBRARY_WAIT_BRIDGE : status;
+}
 
 esp_err_t usb_library_init(void)
 {
     usb_serial_jtag_driver_config_t config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
     config.rx_buffer_size = 2 * USB_LIBRARY_BLOCK_SIZE;
     esp_err_t err = usb_serial_jtag_driver_install(&config);
-    s_ready = err == ESP_OK;
+    if (err == ESP_OK) {
+        s_status = USB_LIBRARY_WAIT_CABLE;
+    }
     return err;
 }
 
@@ -58,12 +72,15 @@ static bool read_exact(void *destination, size_t size, TickType_t start, TickTyp
 
 static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capacity)
 {
-    if (!s_ready) {
+    usb_library_status_t status = usb_library_status();
+    if (status == USB_LIBRARY_UNAVAILABLE || status == USB_LIBRARY_WAIT_CABLE) {
+        s_status = status;
         return -1;
     }
-    const TickType_t timeout = pdMS_TO_TICKS(250);
+    const TickType_t timeout = pdMS_TO_TICKS(slot == 0 ? 150 : 250);
     const usb_request_t request = { {'P', 'P', 'L', 'Q'}, ++s_sequence, slot, offset };
     if (usb_serial_jtag_write_bytes(&request, sizeof(request), timeout) != (int)sizeof(request)) {
+        s_status = USB_LIBRARY_WAIT_BRIDGE;
         return -1;
     }
 
@@ -91,23 +108,35 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
             return reply.status == 0 ? reply.size : -1;
         }
     }
+    s_status = USB_LIBRARY_WAIT_BRIDGE;
     return -1;
 }
 
 uint32_t usb_library_scan(void)
 {
     uint8_t tracks = 0;
-    return exchange(0, 0, &tracks, sizeof(tracks)) == 1 ? tracks : 0;
+    if (exchange(0, 0, &tracks, sizeof(tracks)) != 1) {
+        return 0;
+    }
+    s_status = tracks ? USB_LIBRARY_READY : USB_LIBRARY_EMPTY;
+    return tracks;
 }
 
 int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
 {
     int count = exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE);
     /* Retry the same position after a slow response or a damaged packet. */
-    return count >= 0 ? count : exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE);
+    if (count < 0) {
+        count = exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE);
+    }
+    if (count >= 0) {
+        s_status = USB_LIBRARY_READY;
+    }
+    return count;
 }
 #else
 esp_err_t usb_library_init(void) { return ESP_ERR_NOT_SUPPORTED; }
+usb_library_status_t usb_library_status(void) { return USB_LIBRARY_UNAVAILABLE; }
 uint32_t usb_library_scan(void) { return 0; }
 int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
 {

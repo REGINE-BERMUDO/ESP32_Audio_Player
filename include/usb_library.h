@@ -7,7 +7,16 @@
 
 #define USB_LIBRARY_BLOCK_SIZE 4096
 
+typedef enum {
+    USB_LIBRARY_UNAVAILABLE,
+    USB_LIBRARY_WAIT_CABLE,
+    USB_LIBRARY_WAIT_BRIDGE,
+    USB_LIBRARY_EMPTY,
+    USB_LIBRARY_READY,
+} usb_library_status_t;
+
 esp_err_t usb_library_init(void);
+usb_library_status_t usb_library_status(void);
 uint32_t usb_library_scan(void);
 /* Slots start at 1. Returns bytes read, zero at EOF, or -1 on failure. */
 int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer);

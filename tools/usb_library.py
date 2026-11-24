@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 from pathlib import Path
 import struct
+import time
 import zlib
 
 
@@ -11,6 +12,8 @@ REQUEST = struct.Struct("<4sIII")
 REPLY = struct.Struct("<4sIHHI")
 BLOCK_SIZE = 4096
 TRACK_COUNT = 7
+NATIVE_USB_ID = (0x303A, 0x1001)
+DEFAULT_LIBRARY = Path(__file__).resolve().parents[1] / "usb-music"
 
 
 def audio_bounds(stream):
@@ -31,6 +34,7 @@ def audio_bounds(stream):
 
 def serve(port, files):
     inventory = sum(1 << (slot - 1) for slot in files)
+    announced = False
     backlog = bytearray()
     while True:
         backlog.extend(port.read(max(1, min(256, port.in_waiting))))
@@ -50,6 +54,9 @@ def serve(port, files):
             try:
                 if slot == 0 and offset == 0:
                     payload = bytes([inventory])
+                    if not announced:
+                        print(f"S3 found {len(files)} track(s).", flush=True)
+                        announced = True
                 elif slot in files:
                     stream, start, length = files[slot]
                     if offset > length:
@@ -67,14 +74,54 @@ def serve(port, files):
             port.write(header + payload)
 
 
+def find_port(requested, ports):
+    native_ports = [port.device for port in ports if (port.vid, port.pid) == NATIVE_USB_ID]
+    if requested.lower() == "auto":
+        if len(native_ports) > 1:
+            raise ValueError(f"Multiple native USB ports: {', '.join(native_ports)}. Specify one by name.")
+        return native_ports[0] if native_ports else None
+    for port in ports:
+        if port.device.upper() == requested.upper():
+            if port.vid is not None and (port.vid, port.pid) != NATIVE_USB_ID:
+                raise ValueError(f"{port.device} is {port.description}. Connect the S3's native USB socket.")
+            return port.device
+    return None
+
+
+def wait_for_bridge(serial, list_ports, requested, files):
+    last_message = None
+    while True:
+        name = find_port(requested, list_ports.comports())
+        if name is None:
+            target = "the S3's native USB socket" if requested.lower() == "auto" else requested
+            message = f"Waiting for {target}. Connect a USB data cable."
+        else:
+            try:
+                port = serial.Serial(port=None, baudrate=115200, timeout=0.2, write_timeout=1)
+                port.port = name
+                port.dtr = False
+                port.rts = False
+                with port:
+                    print(f"Connected to {name}. Select USB on Pocket Player.", flush=True)
+                    last_message = None
+                    serve(port, files)
+            except OSError as error:
+                message = f"USB connection interrupted on {name}: {error}. Retrying."
+        if message != last_message:
+            print(message, flush=True)
+            last_message = message
+        time.sleep(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("port", help="Native USB COM port, for example COM7")
-    parser.add_argument("folder", type=Path,
-                        help=f"Folder with track01.mp3 through track{TRACK_COUNT:02}.mp3")
+    parser.add_argument("port", nargs="?", default="auto", help="Native USB COM port or auto (default)")
+    parser.add_argument("folder", nargs="?", type=Path, default=DEFAULT_LIBRARY,
+                        help=f"Folder with track01.mp3 through track{TRACK_COUNT:02}.mp3 (default: usb-music)")
     args = parser.parse_args()
     try:
         import serial
+        from serial.tools import list_ports
     except ImportError:
         parser.error("PySerial is required. Run this script with your PlatformIO Python interpreter.")
 
@@ -86,19 +133,11 @@ def main():
                 if path.is_file() and path.stat().st_size > 0:
                     stream = stack.enter_context(path.open("rb"))
                     files[slot] = stream, *audio_bounds(stream)
-            if not files:
-                parser.error(f"No track01.mp3 through track{TRACK_COUNT:02}.mp3 files in the folder")
-            port = serial.Serial(port=None, baudrate=115200, timeout=0.2, write_timeout=1)
-            port.port = args.port
-            port.dtr = False
-            port.rts = False
-            port.open()
-            stack.enter_context(port)
-            print(f"USB library ready on {args.port} with {len(files)} track(s). Press Ctrl+C to stop.")
-            serve(port, files)
+            print(f"USB library: {len(files)} track(s) in {args.folder}. Press Ctrl+C to stop.", flush=True)
+            wait_for_bridge(serial, list_ports, args.port, files)
     except KeyboardInterrupt:
         return
-    except (OSError, serial.SerialException) as error:
+    except (OSError, ValueError) as error:
         parser.exit(1, f"USB library: {error}\n")
 
 
