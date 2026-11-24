@@ -23,6 +23,7 @@
 #define UI_TITLE_X 34
 #define UI_PROGRESS_WIDTH (UI_WIDTH - 2 * UI_MARGIN)
 #define UI_THUMB_WIDTH 3
+#define UI_BLUETOOTH_INDEX (SIZE_MAX - 1)
 
 static const char *TAG = "PlayerUI";
 static TaskHandle_t s_ui_task;
@@ -43,6 +44,7 @@ static lv_obj_t *s_volume;
 static lv_obj_t *s_progress_rail;
 static lv_obj_t *s_progress_fill;
 static lv_obj_t *s_progress_thumb;
+static bool s_bluetooth_screen;
 static uint32_t s_drawn_progress;
 static uint32_t s_elapsed_ms;
 static uint32_t s_elapsed_playback_id;
@@ -127,7 +129,12 @@ static void update_time(lv_obj_t *label, uint32_t ms)
 static void update_track(player_source_t source, size_t index, const player_track_t *track)
 {
     char title[PLAYER_TITLE_BYTES];
-    player_source_copy_title(source, index, title, sizeof(title));
+    bool bluetooth = index == UI_BLUETOOTH_INDEX;
+    if (bluetooth) {
+        snprintf(title, sizeof(title), "Phone audio");
+    } else {
+        player_source_copy_title(source, index, title, sizeof(title));
+    }
     if (index == s_drawn_track && strcmp(title, lv_label_get_text(s_track)) == 0) {
         return;
     }
@@ -138,7 +145,7 @@ static void update_track(player_source_t source, size_t index, const player_trac
                                  ? &lv_font_montserrat_12 : &lv_font_montserrat_14;
     lv_obj_set_style_text_font(s_track, title_font, 0);
     update_label(s_track, title);
-    update_label(s_artist, track ? track->artist : "");
+    update_label(s_artist, bluetooth ? "Pocket Player" : track ? track->artist : "");
     if (track && track->duration_ms) {
         update_time(s_duration, track->duration_ms);
     } else {
@@ -187,10 +194,19 @@ static void update_now_playing(lv_timer_t *timer)
     unsigned selection = s_selection;
     size_t position = selection & 0xffu;
     player_source_t source = (selection >> 8) & 0xffu;
+    bool bluetooth = source == PLAYER_SOURCE_BLUETOOTH;
     uint32_t tracks = selection >> 16;
-    size_t index = player_source_track_index(tracks, position);
+    size_t index = bluetooth ? UI_BLUETOOTH_INDEX : player_source_track_index(tracks, position);
     const player_track_t *track = player_playlist_track(index);
     update_track(source, index, track);
+    if (bluetooth != s_bluetooth_screen) {
+        lv_obj_t *progress_objects[] = {s_elapsed, s_duration, s_progress_rail,
+                                        s_progress_fill, s_progress_thumb};
+        for (size_t i = 0; i < sizeof(progress_objects) / sizeof(progress_objects[0]); ++i) {
+            lv_obj_set_flag(progress_objects[i], LV_OBJ_FLAG_HIDDEN, bluetooth);
+        }
+        s_bluetooth_screen = bluetooth;
+    }
     mp3_info_t info;
     bool playing = mp3_player_is_playing();
     bool paused = mp3_player_is_paused();
@@ -209,13 +225,13 @@ static void update_now_playing(lv_timer_t *timer)
     char text[16];
     snprintf(text, sizeof(text), "%02u/%02u", tracks ? (unsigned)position + 1 : 0,
              (unsigned)__builtin_popcount(tracks));
-    update_label(s_track_count, text);
+    update_label(s_track_count, bluetooth ? "" : text);
     mp3_volume_state_t volume = mp3_player_get_volume_state();
     snprintf(text, sizeof(text), "%s %d%%", volume.muted ? "MUTED" : "VOL", volume.percent);
     update_label(s_volume, text);
     bool volume_mode = player_buttons_volume_mode();
 #if CONFIG_IDF_TARGET_ESP32S3
-    static const char *const source_names[] = {"CLOUD", "SPIFFS", "USB"};
+    static const char *const source_names[] = {"CLOUD", "SPIFFS", "USB", "BT IN"};
     snprintf(text, sizeof(text), "%s %c", source_names[source], volume_mode ? 'V' : 'T');
     update_label(s_mode, text);
 #else
@@ -225,7 +241,15 @@ static void update_now_playing(lv_timer_t *timer)
     bool loading = opening || (playing && s_elapsed_ms == 0);
     bool buffering = mp3_player_is_buffering();
     const char *status = "READY";
-    if (!tracks) {
+    if (bluetooth) {
+        if (opening) {
+            status = "LOADING";
+        } else if (!playing) {
+            status = "BT ERROR";
+        } else {
+            status = mp3_player_bluetooth_active() ? "PLAYING" : "PAIR PHONE";
+        }
+    } else if (!tracks) {
         status = opening ? "LOADING" : source == PLAYER_SOURCE_USB ? usb_status_text() : "NO TRACKS";
     } else if (!ready && (!playing || buffering || !have_info)) {
         status = "OFFLINE";

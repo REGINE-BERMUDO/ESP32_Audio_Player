@@ -88,6 +88,9 @@ static void run_playlist(void *arg)
         }
 
         if (pressed && action == PLAYER_TRACK_TOGGLE) {
+            if (source == PLAYER_SOURCE_BLUETOOTH) {
+                continue;
+            }
             if (playing && !stopping) {
                 bool paused = !mp3_player_is_paused();
                 if (mp3_player_set_paused(paused) == ESP_OK) {
@@ -152,10 +155,21 @@ static void run_playlist(void *arg)
                     }
                 }
                 mp3_player_reset_info();
-                player_ui_set_loading(tracks && pending_play);
+                player_ui_set_loading((tracks || source == PLAYER_SOURCE_BLUETOOTH) && pending_play);
                 player_ui_select_source(source, tracks, selected);
             }
             source_changed = false;
+        }
+        if (source == PLAYER_SOURCE_BLUETOOTH) {
+            if (pending_play) {
+                pending_play = false;
+                esp_err_t err = mp3_player_start_bluetooth();
+                player_ui_set_loading(false);
+                if (err != ESP_OK) {
+                    ESP_LOGE(TAG, "Could not start Bluetooth In: %s", esp_err_to_name(err));
+                }
+            }
+            continue;
         }
         size_t count = (size_t)__builtin_popcount(tracks);
         if (!count) {

@@ -45,6 +45,9 @@ static void flash_path(char path[TRACK_PATH_SIZE], size_t index)
 
 uint32_t player_source_scan(player_source_t source)
 {
+    if (source == PLAYER_SOURCE_BLUETOOTH) {
+        return 0;
+    }
     const size_t count = player_playlist_count();
     if (source == PLAYER_SOURCE_CLOUD) {
         return cloud_library_scan();
