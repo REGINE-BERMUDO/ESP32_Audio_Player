@@ -17,10 +17,16 @@
 
 #define STARTUP_VOLUME 20
 #define PLAYLIST_POLL_MS 40
+#define PLAYLIST_STACK_BYTES (12 * 1024)
 #define TRACK_SETTLE_MS 200
 #define USB_RESCAN_MS 1000
 
 static const char *TAG = "Main";
+
+typedef struct {
+    bool controls_available;
+    uint32_t tracks;
+} playlist_start_t;
 
 static esp_err_t play_track(player_source_t source, size_t index)
 {
@@ -30,11 +36,16 @@ static esp_err_t play_track(player_source_t source, size_t index)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Could not play track %u: %s", (unsigned)index + 1, esp_err_to_name(err));
     }
+    ESP_LOGI(TAG, "Playlist stack minimum free: %u bytes",
+             (unsigned)uxTaskGetStackHighWaterMark(NULL));
     return err;
 }
 
-static void run_playlist(bool controls_available, uint32_t tracks)
+static void run_playlist(void *arg)
 {
+    const playlist_start_t *start = arg;
+    const bool controls_available = start->controls_available;
+    uint32_t tracks = start->tracks;
     player_source_t source = PLAYER_SOURCE_CLOUD;
     size_t selected = 0;
     bool pending_play = true;
@@ -177,5 +188,10 @@ void app_main(void)
         ESP_LOGW(TAG, "OLED unavailable: %s", esp_err_to_name(err));
     }
 
-    run_playlist(controls_available, tracks);
+    /* HTTPS startup needs more stack than ESP-IDF gives app_main(). */
+    static playlist_start_t start;
+    start = (playlist_start_t){.controls_available = controls_available, .tracks = tracks};
+    if (xTaskCreate(run_playlist, "playlist", PLAYLIST_STACK_BYTES, &start, 1, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Could not start the playlist task");
+    }
 }
