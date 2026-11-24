@@ -6,7 +6,7 @@ if(IDF_TARGET STREQUAL "esp32s3")
 endif()
 
 idf_component_register(
-    SRCS "main.c" "cloud_playlist.c" "mp3_player.c" "oled_display.c"
+    SRCS "main.c" "player_playlist.c" "mp3_player.c" "oled_display.c"
          "player_buttons.c" "player_ui.c" "sd_card.c" "wifi_connection.c"
          "player_sources.c" "usb_library.c"
     REQUIRES fatfs

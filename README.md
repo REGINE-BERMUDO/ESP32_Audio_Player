@@ -28,8 +28,8 @@ amplifier's two speaker outputs. Keep GPIO19 and GPIO20 available for native USB
 
 ### SPIFFS
 
-Put the compressed local copies in `data/`. Use MP3 at 56 kbps mono and omit
-embedded cover art. Aim for about 9.6 MB total for the full six-track playlist.
+Put the compressed local copies in `data/`. Use MP3 at 48 kbps mono and omit
+embedded cover art. Aim for about 9.6 MB total for the full seven-track library.
 Upload the music after the firmware with `pio run -e esp32s3 -t uploadfs`.
 This replaces the music partition. Reset the board if the files do not appear
 after upload.
@@ -51,8 +51,9 @@ for firmware logs if your board exposes it separately.
 
 ### Track slots
 
-The two local libraries share the cloud track titles and artwork. Name the
-copies as listed below. Missing slots are skipped. Both music folders are Git-ignored.
+Name the local copies as listed below. Missing slots are skipped. Both music
+folders are Git-ignored. CLOUD has six configured tracks, while SPIFFS and USB
+also include slot 07.
 
 | File | Title |
 | --- | --- |
@@ -62,6 +63,7 @@ copies as listed below. Missing slots are skipped. Both music folders are Git-ig
 | `track04.mp3` | Na Para Bang |
 | `track05.mp3` | Alabang |
 | `track06.mp3` | Eyes Can't Lie |
+| `track07.mp3` | Dahon Na Laya |
 
 ## Cloud playback test
 

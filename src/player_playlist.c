@@ -1,8 +1,8 @@
-#include "cloud_playlist.h"
+#include "player_playlist.h"
 
 #define CLOUD_BASE "https://xavieryyyyyy.github.io/pocket-player-demo/"
 
-static const cloud_track_t s_tracks[] = {
+static const player_track_t s_tracks[] = {
     {
         "Risk It All", CLOUD_BASE "Bruno%20Mars%20-%20Risk%20It%20All%20%5BOfficial%20Music%20Video%5D.mp3",
         1641184, "\"6b038549-79c1a0\"",
@@ -57,14 +57,23 @@ static const cloud_track_t s_tracks[] = {
             0x42a2, 0x2144, 0x1084, 0x0c18, 0x03e0, 0x0000, 0x0000, 0x0000,
         },
     },
+    {
+        .title = "Dahon Na Laya",
+        .artist = "Halamana",
+        .duration_ms = 229620,
+        .artwork = {
+            0x0000, 0x0000, 0x007c, 0x0184, 0x020c, 0x0438, 0x08c8, 0x1188,
+            0x2310, 0x2620, 0x3cc0, 0x3900, 0x1200, 0x2400, 0x4000, 0x0000,
+        },
+    },
 };
 
-size_t cloud_playlist_count(void)
+size_t player_playlist_count(void)
 {
     return sizeof(s_tracks) / sizeof(s_tracks[0]);
 }
 
-const cloud_track_t *cloud_playlist_track(size_t index)
+const player_track_t *player_playlist_track(size_t index)
 {
-    return index < cloud_playlist_count() ? &s_tracks[index] : NULL;
+    return index < player_playlist_count() ? &s_tracks[index] : NULL;
 }

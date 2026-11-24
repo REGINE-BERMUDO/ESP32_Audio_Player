@@ -4,10 +4,10 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
-#include "cloud_playlist.h"
 #include "esp_log.h"
 #include "esp_spiffs.h"
 #include "mp3_player.h"
+#include "player_playlist.h"
 #include "sdkconfig.h"
 #include "usb_library.h"
 
@@ -44,10 +44,16 @@ static void flash_path(char path[TRACK_PATH_SIZE], size_t index)
 
 uint32_t player_source_scan(player_source_t source)
 {
-    const size_t count = cloud_playlist_count();
+    const size_t count = player_playlist_count();
     const uint32_t catalog = (UINT32_C(1) << count) - 1;
     if (source == PLAYER_SOURCE_CLOUD) {
-        return catalog;
+        uint32_t tracks = 0;
+        for (size_t index = 0; index < count; ++index) {
+            if (player_playlist_track(index)->url) {
+                tracks |= UINT32_C(1) << index;
+            }
+        }
+        return tracks;
     }
     if (source == PLAYER_SOURCE_USB) {
         return usb_library_scan() & catalog;
@@ -81,8 +87,8 @@ size_t player_source_track_index(uint32_t tracks, size_t position)
 
 esp_err_t player_source_play(player_source_t source, size_t track_index)
 {
-    const cloud_track_t *track = cloud_playlist_track(track_index);
-    if (!track) {
+    const player_track_t *track = player_playlist_track(track_index);
+    if (!track || (source == PLAYER_SOURCE_CLOUD && !track->url)) {
         return ESP_ERR_NOT_FOUND;
     }
     if (source == PLAYER_SOURCE_CLOUD) {

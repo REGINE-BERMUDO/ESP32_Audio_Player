@@ -4,7 +4,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "cloud_playlist.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -13,6 +12,7 @@
 #include "mp3_player.h"
 #include "oled_display.h"
 #include "player_buttons.h"
+#include "player_playlist.h"
 #include "wifi_connection.h"
 
 #define UI_WIDTH 128
@@ -32,7 +32,7 @@ static lv_obj_t *s_artist;
 static lv_obj_t *s_track_count;
 static lv_obj_t *s_artwork;
 static size_t s_drawn_track;
-_Alignas(4) static uint8_t s_art_pixels[CLOUD_TRACK_ART_SIZE * CLOUD_TRACK_ART_SIZE];
+_Alignas(4) static uint8_t s_art_pixels[PLAYER_TRACK_ART_SIZE * PLAYER_TRACK_ART_SIZE];
 static lv_obj_t *s_mode;
 static lv_obj_t *s_status;
 static lv_obj_t *s_transport;
@@ -125,7 +125,7 @@ static void update_track(size_t index)
     if (index == s_drawn_track) {
         return;
     }
-    const cloud_track_t *track = cloud_playlist_track(index);
+    const player_track_t *track = player_playlist_track(index);
     const char *title = track ? track->title : "No tracks";
     lv_point_t title_size;
     lv_text_get_size(&title_size, title, &lv_font_montserrat_14, 0, 0,
@@ -137,8 +137,8 @@ static void update_track(size_t index)
     update_label(s_artist, track ? track->artist : "");
     update_time(s_duration, track ? track->duration_ms : 0);
 
-    for (unsigned y = 0; y < CLOUD_TRACK_ART_SIZE; y++) {
-        for (unsigned x = 0; x < CLOUD_TRACK_ART_SIZE; x++) {
+    for (unsigned y = 0; y < PLAYER_TRACK_ART_SIZE; y++) {
+        for (unsigned x = 0; x < PLAYER_TRACK_ART_SIZE; x++) {
             bool lit = track && (track->artwork[y] & (UINT16_C(0x8000) >> x));
             lv_canvas_set_px(s_artwork, (int32_t)x, (int32_t)y,
                              lit ? lv_color_black() : lv_color_white(), LV_OPA_COVER);
@@ -171,7 +171,7 @@ static void update_now_playing(lv_timer_t *timer)
     uint32_t tracks = selection >> 16;
     size_t index = player_source_track_index(tracks, position);
     update_track(index);
-    const cloud_track_t *track = cloud_playlist_track(index);
+    const player_track_t *track = player_playlist_track(index);
     mp3_info_t info;
     bool playing = mp3_player_is_playing();
     bool paused = mp3_player_is_paused();
@@ -276,9 +276,9 @@ esp_err_t player_ui_start(void)
     lv_label_set_long_mode(s_track, LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
     lv_obj_set_size(s_artist, UI_WIDTH - UI_TITLE_X - UI_MARGIN, 12);
     lv_label_set_long_mode(s_artist, LV_LABEL_LONG_MODE_DOTS);
-    lv_canvas_set_buffer(s_artwork, s_art_pixels, CLOUD_TRACK_ART_SIZE, CLOUD_TRACK_ART_SIZE,
+    lv_canvas_set_buffer(s_artwork, s_art_pixels, PLAYER_TRACK_ART_SIZE, PLAYER_TRACK_ART_SIZE,
                          LV_COLOR_FORMAT_L8);
-    const int art_inset = (UI_TILE_SIZE - CLOUD_TRACK_ART_SIZE) / 2;
+    const int art_inset = (UI_TILE_SIZE - PLAYER_TRACK_ART_SIZE) / 2;
     lv_obj_set_pos(s_artwork, UI_MARGIN + art_inset, 12 + art_inset);
     s_drawn_track = SIZE_MAX - 1;
     s_drawn_progress = UINT32_MAX;

@@ -1,4 +1,4 @@
-"""Serve Pocket Player's six track slots over the ESP32-S3 native USB port."""
+"""Serve Pocket Player's seven track slots over the ESP32-S3 native USB port."""
 
 import argparse
 from contextlib import ExitStack
@@ -10,7 +10,7 @@ import zlib
 REQUEST = struct.Struct("<4sIII")
 REPLY = struct.Struct("<4sIHHI")
 BLOCK_SIZE = 4096
-TRACK_COUNT = 6
+TRACK_COUNT = 7
 
 
 def audio_bounds(stream):
@@ -70,7 +70,8 @@ def serve(port, files):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", help="Native USB COM port, for example COM7")
-    parser.add_argument("folder", type=Path, help="Folder with track01.mp3 through track06.mp3")
+    parser.add_argument("folder", type=Path,
+                        help=f"Folder with track01.mp3 through track{TRACK_COUNT:02}.mp3")
     args = parser.parse_args()
     try:
         import serial
@@ -86,7 +87,7 @@ def main():
                     stream = stack.enter_context(path.open("rb"))
                     files[slot] = stream, *audio_bounds(stream)
             if not files:
-                parser.error("No track01.mp3 through track06.mp3 files in the folder")
+                parser.error(f"No track01.mp3 through track{TRACK_COUNT:02}.mp3 files in the folder")
             port = serial.Serial(port=None, baudrate=115200, timeout=0.2, write_timeout=1)
             port.port = args.port
             port.dtr = False
