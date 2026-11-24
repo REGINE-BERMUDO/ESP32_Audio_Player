@@ -1,7 +1,7 @@
-"""Serve Pocket Player's seven track slots over the ESP32-S3 native USB port."""
+"""Serve a folder of MP3s over Pocket Player's ESP32-S3 native USB port."""
 
 import argparse
-from contextlib import ExitStack, redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import struct
 import time
@@ -11,7 +11,9 @@ import zlib
 REQUEST = struct.Struct("<4sIII")
 REPLY = struct.Struct("<4sIHHI")
 BLOCK_SIZE = 4096
-TRACK_COUNT = 7
+NUMBERED_TRACKS = 7
+TRACK_COUNT = 16
+TITLE_BYTES = 64
 NATIVE_USB_ID = (0x303A, 0x1001)
 DEFAULT_LIBRARY = Path(__file__).resolve().parents[1] / "usb-music"
 
@@ -32,9 +34,104 @@ def audio_bounds(stream):
     return (start, end - start) if start < end else (0, end)
 
 
-def serve(port, files):
+def scan_folder(folder, previous):
+    paths = []
+    for path in folder.iterdir():
+        try:
+            if path.suffix.lower() == ".mp3" and path.is_file() and path.stat().st_size:
+                paths.append(path)
+        except FileNotFoundError:
+            continue
+    paths.sort(key=lambda path: (path.name.casefold(), path.name))
+    numbered = {f"track{slot:02}.mp3": slot for slot in range(1, NUMBERED_TRACKS + 1)}
+    files = {}
+    extra = []
+    for path in paths:
+        slot = numbered.get(path.name.lower())
+        if slot is not None:
+            files[slot] = path
+        else:
+            extra.append(path)
+    remaining = set(extra)
+    for slot, path in previous.items():
+        if slot > NUMBERED_TRACKS and path in remaining:
+            files[slot] = path
+            remaining.remove(path)
+    free = (slot for slot in range(NUMBERED_TRACKS + 1, TRACK_COUNT + 1) if slot not in files)
+    files.update(zip(free, (path for path in extra if path in remaining)))
+    return files
+
+
+def catalog_packet(files):
     inventory = sum(1 << (slot - 1) for slot in files)
-    announced = False
+    titles = bytearray((TRACK_COUNT - NUMBERED_TRACKS) * TITLE_BYTES)
+    for slot, path in files.items():
+        if slot > NUMBERED_TRACKS:
+            title = path.stem.encode("utf-8")[:TITLE_BYTES - 1].decode("utf-8", "ignore").encode("utf-8")
+            start = (slot - NUMBERED_TRACKS - 1) * TITLE_BYTES
+            titles[start:start + len(title)] = title
+    return struct.pack("<H", inventory) + titles
+
+
+def serve(port, folder):
+    with MusicSession(folder) as library:
+        exchange_requests(port, library)
+
+
+class MusicSession:
+    """Keep one open file for sequential reads and refresh only at catalog requests."""
+
+    def __init__(self, folder):
+        self.folder = folder
+        self.files = {}
+        self.stream = None
+        self.slot = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exception):
+        self.close_stream()
+
+    def close_stream(self):
+        if self.stream is not None:
+            self.stream.close()
+            self.stream = None
+        self.slot = None
+
+    def catalog(self, offset):
+        if offset not in (0, 1):
+            raise ValueError("Unknown catalog format")
+        self.close_stream()
+        try:
+            files = scan_folder(self.folder, self.files)
+        except FileNotFoundError:
+            files = {}
+        if files != self.files:
+            print(f"S3 found {len(files)} track(s).", flush=True)
+        self.files = files
+        packet = catalog_packet(files)
+        return packet[:1] if offset == 0 else packet
+
+    def read(self, slot, offset):
+        if slot not in self.files:
+            raise ValueError("Track slot is empty")
+        if slot != self.slot or offset == 0:
+            self.close_stream()
+            self.stream = self.files[slot].open("rb")
+            self.start, self.length = audio_bounds(self.stream)
+            self.slot = slot
+        if offset > self.length:
+            raise ValueError("Track offset out of range")
+        self.stream.seek(self.start + offset)
+        expected = min(BLOCK_SIZE, self.length - offset)
+        payload = self.stream.read(expected)
+        if len(payload) != expected:
+            raise OSError("Track ended while being read")
+        return payload
+
+
+def exchange_requests(port, library):
     backlog = bytearray()
     while True:
         backlog.extend(port.read(max(1, min(256, port.in_waiting))))
@@ -52,22 +149,7 @@ def serve(port, files):
             status = 0
             payload = b""
             try:
-                if slot == 0 and offset == 0:
-                    payload = bytes([inventory])
-                    if not announced:
-                        print(f"S3 found {len(files)} track(s).", flush=True)
-                        announced = True
-                elif slot in files:
-                    stream, start, length = files[slot]
-                    if offset > length:
-                        raise ValueError("Track offset out of range")
-                    stream.seek(start + offset)
-                    expected = min(BLOCK_SIZE, length - offset)
-                    payload = stream.read(expected)
-                    if len(payload) != expected:
-                        raise OSError("Track changed while the library was running")
-                else:
-                    status = 1
+                payload = library.catalog(offset) if slot == 0 else library.read(slot, offset)
             except (OSError, ValueError):
                 status, payload = 1, b""
             header = REPLY.pack(b"PPLR", sequence, status, len(payload), zlib.crc32(payload))
@@ -88,7 +170,7 @@ def find_port(requested, ports):
     return None
 
 
-def wait_for_bridge(serial, list_ports, requested, files):
+def wait_for_bridge(serial, list_ports, requested, folder):
     last_message = None
     while True:
         name = find_port(requested, list_ports.comports())
@@ -104,7 +186,7 @@ def wait_for_bridge(serial, list_ports, requested, files):
                 with port:
                     print(f"Connected to {name}. Select USB on Pocket Player.", flush=True)
                     last_message = None
-                    serve(port, files)
+                    serve(port, folder)
             except OSError as error:
                 message = f"USB connection interrupted on {name}: {error}. Retrying."
         if message != last_message:
@@ -121,15 +203,8 @@ def run_library(args, parser):
         parser.error("PySerial is required. Run this script with your PlatformIO Python interpreter.")
 
     try:
-        with ExitStack() as stack:
-            files = {}
-            for slot in range(1, TRACK_COUNT + 1):
-                path = args.folder / f"track{slot:02}.mp3"
-                if path.is_file() and path.stat().st_size > 0:
-                    stream = stack.enter_context(path.open("rb"))
-                    files[slot] = stream, *audio_bounds(stream)
-            print(f"USB library: {len(files)} track(s) in {args.folder}. Press Ctrl+C to stop.", flush=True)
-            wait_for_bridge(serial, list_ports, args.port, files)
+        print(f"USB library folder: {args.folder}. Press Ctrl+C to stop.", flush=True)
+        wait_for_bridge(serial, list_ports, args.port, args.folder)
     except KeyboardInterrupt:
         return
     except (OSError, ValueError) as error:
@@ -140,7 +215,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("port", nargs="?", default="auto", help="Native USB COM port or auto (default)")
     parser.add_argument("folder", nargs="?", type=Path, default=DEFAULT_LIBRARY,
-                        help=f"Folder with track01.mp3 through track{TRACK_COUNT:02}.mp3 (default: usb-music)")
+                        help="Folder of MP3 files (default: usb-music)")
     parser.add_argument("--log", type=Path, help="Write status here when running without a terminal")
     args = parser.parse_args()
     if args.log is None:

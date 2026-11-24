@@ -1,9 +1,11 @@
 #include "usb_library.h"
+#include "player_playlist.h"
 #include "sdkconfig.h"
 
 #if CONFIG_IDF_TARGET_ESP32S3
 #include <stdbool.h>
 #include <stdatomic.h>
+#include <string.h>
 #include "driver/usb_serial_jtag.h"
 #include "esp_crc.h"
 #include "freertos/FreeRTOS.h"
@@ -28,6 +30,9 @@ _Static_assert(sizeof(usb_request_t) == 16 && sizeof(usb_reply_t) == 12, "USB pa
 
 static uint32_t s_sequence;
 static atomic_int s_status = USB_LIBRARY_UNAVAILABLE;
+enum { USB_EXCHANGE_FAILED = -1, USB_REQUEST_REJECTED = -2 };
+static char s_titles[PLAYER_TRACK_LIMIT - PLAYER_NUMBERED_TRACKS][PLAYER_TITLE_BYTES];
+static portMUX_TYPE s_catalog_lock = portMUX_INITIALIZER_UNLOCKED;
 
 usb_library_status_t usb_library_status(void)
 {
@@ -105,7 +110,7 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
             break;
         }
         if (reply.crc == esp_crc32_le(0, buffer, reply.size)) {
-            return reply.status == 0 ? reply.size : -1;
+            return reply.status == 0 ? reply.size : USB_REQUEST_REJECTED;
         }
     }
     s_status = USB_LIBRARY_WAIT_BRIDGE;
@@ -114,12 +119,35 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
 
 uint32_t usb_library_scan(void)
 {
-    uint8_t tracks = 0;
-    if (exchange(0, 0, &tracks, sizeof(tracks)) != 1) {
+    uint8_t catalog[2 + sizeof(s_titles)];
+    uint32_t tracks = 0;
+    int count = exchange(0, 1, catalog, sizeof(catalog));
+    if (count == (int)sizeof(catalog)) {
+        tracks = catalog[0] | ((uint32_t)catalog[1] << 8);
+        portENTER_CRITICAL(&s_catalog_lock);
+        memcpy(s_titles, catalog + 2, sizeof(s_titles));
+        portEXIT_CRITICAL(&s_catalog_lock);
+    } else if (count == USB_REQUEST_REJECTED &&
+               exchange(0, 0, catalog, 1) == 1) {
+        /* Old bridge versions can still serve the seven numbered files. */
+        tracks = catalog[0] & 0x7fu;
+    } else {
         return 0;
     }
     s_status = tracks ? USB_LIBRARY_READY : USB_LIBRARY_EMPTY;
     return tracks;
+}
+
+void usb_library_copy_title(size_t index, char *title, size_t size)
+{
+    if (index < PLAYER_NUMBERED_TRACKS || index >= PLAYER_TRACK_LIMIT || !size) {
+        return;
+    }
+    size_t count = size < PLAYER_TITLE_BYTES ? size : PLAYER_TITLE_BYTES;
+    portENTER_CRITICAL(&s_catalog_lock);
+    memcpy(title, s_titles[index - PLAYER_NUMBERED_TRACKS], count);
+    portEXIT_CRITICAL(&s_catalog_lock);
+    title[count - 1] = '\0';
 }
 
 int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
@@ -132,12 +160,18 @@ int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
     if (count >= 0) {
         s_status = USB_LIBRARY_READY;
     }
-    return count;
+    return count < 0 ? USB_EXCHANGE_FAILED : count;
 }
 #else
 esp_err_t usb_library_init(void) { return ESP_ERR_NOT_SUPPORTED; }
 usb_library_status_t usb_library_status(void) { return USB_LIBRARY_UNAVAILABLE; }
 uint32_t usb_library_scan(void) { return 0; }
+void usb_library_copy_title(size_t index, char *title, size_t size)
+{
+    (void)index;
+    (void)title;
+    (void)size;
+}
 int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
 {
     (void)slot;

@@ -5,6 +5,9 @@
 #include <stdint.h>
 
 #define PLAYER_TRACK_ART_SIZE 16
+#define PLAYER_TRACK_LIMIT 16
+#define PLAYER_TITLE_BYTES 64
+#define PLAYER_NUMBERED_TRACKS 7
 
 typedef struct {
     const char *title;
