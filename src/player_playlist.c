@@ -1,6 +1,7 @@
 #include "player_playlist.h"
+#include "cloud_library.h"
 
-#define CLOUD_BASE "https://xavieryyyyyy.github.io/pocket-player-demo/"
+#define CLOUD_BASE CLOUD_PAGES_BASE
 
 static const player_track_t s_tracks[] = {
     {
