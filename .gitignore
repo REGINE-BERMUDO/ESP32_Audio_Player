@@ -2,6 +2,7 @@
 /managed_components/
 /sdkconfig.*.old
 /sdkconfig.esp32s3
+/sdkconfig.esp32_bt_receiver
 /data/
 /usb-music/
 __pycache__/
