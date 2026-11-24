@@ -1,12 +1,6 @@
 # This file was automatically generated for projects
 # without default 'CMakeLists.txt' file.
 
-if(POCKET_BT_RECEIVER)
-    idf_component_register(SRCS "bluetooth_receiver.c"
-                           REQUIRES bt nvs_flash esp_driver_i2s esp_driver_gpio)
-    return()
-endif()
-
 if(IDF_TARGET STREQUAL "esp32s3")
     set(USB_COMPONENT esp_driver_usb_serial_jtag)
 endif()

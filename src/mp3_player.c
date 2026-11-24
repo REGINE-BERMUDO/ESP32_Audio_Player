@@ -1,5 +1,4 @@
 #include "mp3_player.h"
-#include "bluetooth_link.h"
 
 #include <fcntl.h>
 #include <stdatomic.h>
@@ -89,9 +88,6 @@ typedef struct {
 } playback_snapshot_t;
 
 static i2s_chan_handle_t s_tx;
-#if CONFIG_IDF_TARGET_ESP32S3
-static i2s_chan_handle_t s_bluetooth_rx;
-#endif
 static uint32_t          s_rate = 44100;
 static uint32_t          s_next_playback_id;
 static int64_t           s_last_pcm_write_us;
@@ -124,11 +120,7 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
     cc.dma_desc_num  = DMA_DESC_NUM;
     cc.dma_frame_num = DMA_FRAME_NUM;
     cc.auto_clear_after_cb = true; /* Output silence when the queued PCM runs out. */
-#if CONFIG_IDF_TARGET_ESP32S3
-    esp_err_t err = i2s_new_channel(&cc, &s_tx, &s_bluetooth_rx);
-#else
     esp_err_t err = i2s_new_channel(&cc, &s_tx, NULL);
-#endif
     if (err != ESP_OK) {
         goto cleanup;
     }
@@ -144,41 +136,8 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
             .din  = I2S_GPIO_UNUSED,
         },
     };
-#if CONFIG_IDF_TARGET_ESP32S3
-    std.gpio_cfg.din = BLUETOOTH_S3_DIN;
-#endif
     err = i2s_channel_init_std_mode(s_tx, &std);
-#if CONFIG_IDF_TARGET_ESP32S3
-    if (err == ESP_OK) {
-        err = i2s_channel_init_std_mode(s_bluetooth_rx, &std);
-    }
-    if (err == ESP_OK) {
-        const gpio_config_t enable = {
-            .pin_bit_mask = UINT64_C(1) << BLUETOOTH_S3_ENABLE,
-            .mode = GPIO_MODE_OUTPUT,
-        };
-        const gpio_config_t active = {
-            .pin_bit_mask = UINT64_C(1) << BLUETOOTH_S3_ACTIVE,
-            .mode = GPIO_MODE_INPUT,
-            .pull_down_en = GPIO_PULLDOWN_ENABLE,
-        };
-        err = gpio_config(&enable);
-        if (err == ESP_OK) {
-            err = gpio_config(&active);
-        }
-        if (err == ESP_OK) {
-            err = gpio_set_level(BLUETOOTH_S3_ENABLE, 0);
-        }
-        if (err == ESP_OK) {
-            err = gpio_pulldown_en(BLUETOOTH_S3_DIN);
-        }
-    }
-#endif
     if (err != ESP_OK) {
-#if CONFIG_IDF_TARGET_ESP32S3
-        i2s_del_channel(s_bluetooth_rx);
-        s_bluetooth_rx = NULL;
-#endif
         i2s_del_channel(s_tx);
         s_tx = NULL;
         goto cleanup;
@@ -303,22 +262,6 @@ static esp_err_t prepare_rate(uint32_t hz)
 static uint32_t dma_tail_us(void)
 {
     return (DMA_DESC_NUM * DMA_FRAME_NUM * 1000000ULL + s_rate - 1) / s_rate;
-}
-
-static esp_err_t drain_audio_output(void)
-{
-    if (!s_i2s_on) {
-        return ESP_OK;
-    }
-    int64_t drain_until = s_last_pcm_write_us + dma_tail_us();
-    while (esp_timer_get_time() < drain_until) {
-        vTaskDelay(1);
-    }
-    esp_err_t err = i2s_channel_disable(s_tx);
-    if (err == ESP_OK) {
-        s_i2s_on = false;
-    }
-    return err;
 }
 
 static int ramp_gain(int gain, int target, int step)
@@ -662,11 +605,19 @@ static void decoder_task(void *arg)
     c->stop = true;
     xSemaphoreTake(c->reader_done, portMAX_DELAY);
 
-    /* Let the DMA ring release its old audio before handing off the track. */
-    esp_err_t err = drain_audio_output();
-    if (err != ESP_OK) {
-        completed = false;
-        ESP_LOGE(TAG, "I2S shutdown failed: %s", esp_err_to_name(err));
+    if (s_i2s_on) {
+        /* Let the DMA ring release its old audio before handing off the track. */
+        int64_t drain_until = s_last_pcm_write_us + dma_tail_us();
+        while (esp_timer_get_time() < drain_until) {
+            vTaskDelay(1);
+        }
+        esp_err_t err = i2s_channel_disable(s_tx);
+        if (err == ESP_OK) {
+            s_i2s_on = false;
+        } else {
+            completed = false;
+            ESP_LOGE(TAG, "I2S shutdown failed: %s", esp_err_to_name(err));
+        }
     }
 
     ESP_LOGI(TAG, "playback ended (decoder stack high-water mark: %u bytes free)",
@@ -676,88 +627,6 @@ static void decoder_task(void *arg)
     s_completed = completed && !s_stop;
     s_playing = false;
     vTaskDelete(NULL);
-}
-
-#if CONFIG_IDF_TARGET_ESP32S3
-static void bluetooth_audio_task(void *arg)
-{
-    (void)arg;
-    int16_t pcm[DMA_FRAME_NUM * 4] = {0};
-    bool receiving = false;
-    s_pcm_gain = 0;
-    const i2s_std_clk_config_t clock = I2S_STD_CLK_DEFAULT_CONFIG(BLUETOOTH_LINK_RATE);
-    esp_err_t err = prepare_rate(BLUETOOTH_LINK_RATE);
-    if (err == ESP_OK) {
-        err = i2s_channel_reconfig_std_clock(s_bluetooth_rx, &clock);
-    }
-    if (err == ESP_OK && !s_stop) {
-        /* Start the shared clocks and give TX two buffers of headroom. */
-        err = write_pcm(pcm, DMA_FRAME_NUM * 2, 2);
-    }
-    if (err == ESP_OK && !s_stop) {
-        err = i2s_channel_enable(s_bluetooth_rx);
-        receiving = err == ESP_OK;
-    }
-    if (receiving) {
-        gpio_set_level(BLUETOOTH_S3_ENABLE, 1);
-        ESP_LOGI(TAG, "Bluetooth In ready for phone audio");
-    }
-    while (err == ESP_OK && receiving && !s_stop) {
-        size_t bytes = 0;
-        err = i2s_channel_read(s_bluetooth_rx, pcm, DMA_FRAME_NUM * sizeof(int16_t) * 2, &bytes, 40);
-        if (err == ESP_ERR_TIMEOUT) {
-            err = ESP_OK;
-        }
-        if (err == ESP_OK && bytes && !s_stop) {
-            if (!mp3_player_bluetooth_active()) {
-                memset(pcm, 0, bytes);
-            }
-            err = write_pcm(pcm, (int)(bytes / (2 * sizeof(int16_t))), 2);
-        }
-    }
-    gpio_set_level(BLUETOOTH_S3_ENABLE, 0);
-    if (receiving) {
-        i2s_channel_disable(s_bluetooth_rx);
-    }
-    esp_err_t output_err = drain_audio_output();
-    if (err != ESP_OK || output_err != ESP_OK) {
-        ESP_LOGE(TAG, "Bluetooth In stopped: %s", esp_err_to_name(err != ESP_OK ? err : output_err));
-    }
-    s_playing = false;
-    vTaskDelete(NULL);
-}
-#endif
-
-esp_err_t mp3_player_start_bluetooth(void)
-{
-#if CONFIG_IDF_TARGET_ESP32S3
-    if (!s_bluetooth_rx || s_playing) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    s_stop = false;
-    s_completed = false;
-    s_paused = false;
-    s_buffering = false;
-    xQueueReset(s_info_q);
-    s_playing = true;
-    if (xTaskCreatePinnedToCore(bluetooth_audio_task, "bluetooth_in", 8192, NULL,
-                               DECODER_PRIO, NULL, DECODER_CORE) != pdPASS) {
-        s_playing = false;
-        return ESP_ERR_NO_MEM;
-    }
-    return ESP_OK;
-#else
-    return ESP_ERR_NOT_SUPPORTED;
-#endif
-}
-
-bool mp3_player_bluetooth_active(void)
-{
-#if CONFIG_IDF_TARGET_ESP32S3
-    return gpio_get_level(BLUETOOTH_S3_ACTIVE) != 0;
-#else
-    return false;
-#endif
 }
 
 /* ------------------------------------------------------------------ */
