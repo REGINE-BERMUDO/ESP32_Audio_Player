@@ -1,9 +1,14 @@
 # This file was automatically generated for projects
 # without default 'CMakeLists.txt' file.
 
+if(IDF_TARGET STREQUAL "esp32s3")
+    set(USB_COMPONENT esp_driver_usb_serial_jtag)
+endif()
+
 idf_component_register(
     SRCS "main.c" "cloud_playlist.c" "mp3_player.c" "oled_display.c"
          "player_buttons.c" "player_ui.c" "sd_card.c" "wifi_connection.c"
+         "player_sources.c" "usb_library.c"
     REQUIRES fatfs
     esp_driver_spi
     esp_driver_sdspi
@@ -20,4 +25,6 @@ idf_component_register(
     nvs_flash
     esp_http_client
     mbedtls
+    spiffs
+    ${USB_COMPONENT}
 )

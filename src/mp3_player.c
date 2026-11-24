@@ -20,6 +20,7 @@
 #include "freertos/semphr.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
+#include "usb_library.h"
 #include "wifi_connection.h"
 
 #define MINIMP3_IMPLEMENTATION
@@ -64,6 +65,7 @@ static const char *TAG = "mp3_player";
 
 typedef struct {
     int                  fd;
+    unsigned             usb_slot;
     esp_http_client_handle_t http;
     char                 *url;
     char                 http_etag[80];
@@ -310,6 +312,9 @@ static bool resume_https(play_ctx_t *c)
 
 static int read_source(play_ctx_t *c, int chunk_bytes)
 {
+    if (c->usb_slot) {
+        return usb_library_read(c->usb_slot, (uint32_t)c->http_next_byte, c->chunk);
+    }
     if (!c->http) {
         return (int)read(c->fd, c->chunk, chunk_bytes);
     }
@@ -323,7 +328,8 @@ static int read_source(play_ctx_t *c, int chunk_bytes)
 static void reader_task(void *arg)
 {
     play_ctx_t *c = arg;
-    const int chunk_bytes = c->url ? HTTP_READ_CHUNK_BYTES : READ_CHUNK_BYTES;
+    const int chunk_bytes = c->url ? HTTP_READ_CHUNK_BYTES
+                                  : c->usb_slot ? USB_LIBRARY_BLOCK_SIZE : READ_CHUNK_BYTES;
     int64_t stalled_at_us = 0;
     bool resumed_without_data = false;
 
@@ -359,7 +365,7 @@ static void reader_task(void *arg)
             }
             if (n < 0 && !c->stop && !s_stop) {
                 c->read_error = true;
-                ESP_LOGE(TAG, "%s read failed (%d)", c->url ? "HTTPS" : "File", n);
+                ESP_LOGE(TAG, "%s read failed (%d)", c->url ? "HTTPS" : c->usb_slot ? "USB" : "File", n);
             }
             c->eof = true;
             break;
@@ -641,7 +647,8 @@ static esp_err_t open_https(play_ctx_t *c, const char *url, uint32_t offset,
     return ESP_OK;
 }
 
-static esp_err_t start_playback(const char *location, bool use_https, uint32_t offset, const char *etag)
+static esp_err_t start_playback(const char *location, bool use_https, uint32_t offset,
+                                const char *etag, unsigned usb_slot)
 {
     if (!s_tx || !s_info_q) {
         return ESP_ERR_INVALID_STATE;
@@ -655,6 +662,7 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
         return ESP_ERR_NO_MEM;
     }
     c->fd = -1;
+    c->usb_slot = usb_slot;
     atomic_init(&c->eof, false);
     atomic_init(&c->read_error, false);
     atomic_init(&c->stop, false);
@@ -677,7 +685,7 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
             ctx_free(c);
             return err;
         }
-    } else {
+    } else if (!usb_slot) {
         c->fd = open(location, O_RDONLY);
         if (c->fd < 0) {
             ESP_LOGE(TAG, "open(%s) failed", location);
@@ -687,7 +695,8 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     }
 
     c->chunk       = use_https ? malloc(HTTP_READ_CHUNK_BYTES)
-                               : heap_caps_malloc(READ_CHUNK_BYTES, MALLOC_CAP_DMA);
+                               : usb_slot ? malloc(USB_LIBRARY_BLOCK_SIZE)
+                                          : heap_caps_malloc(READ_CHUNK_BYTES, MALLOC_CAP_DMA);
     c->sb          = xStreamBufferCreate(use_https ? HTTP_READ_AHEAD_BYTES
                                                   : FILE_READ_AHEAD_BYTES, 1);
     c->reader_done = xSemaphoreCreateBinary();
@@ -725,7 +734,13 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
 esp_err_t mp3_player_start(const char *path)
 {
     ESP_RETURN_ON_FALSE(path && path[0], ESP_ERR_INVALID_ARG, TAG, "Missing file path");
-    return start_playback(path, false, 0, NULL);
+    return start_playback(path, false, 0, NULL, 0);
+}
+
+esp_err_t mp3_player_start_usb(unsigned slot)
+{
+    ESP_RETURN_ON_FALSE(slot > 0, ESP_ERR_INVALID_ARG, TAG, "Missing USB track slot");
+    return start_playback("USB library", false, 0, NULL, slot);
 }
 
 esp_err_t mp3_player_start_url(const char *url)
@@ -739,5 +754,5 @@ esp_err_t mp3_player_start_url_at(const char *url, uint32_t offset, const char *
                         ESP_ERR_INVALID_ARG, TAG, "An HTTPS URL is required");
     ESP_RETURN_ON_FALSE(!offset || (etag && etag[0] == '"'),
                         ESP_ERR_INVALID_ARG, TAG, "A strong ETag is required for a byte offset");
-    return start_playback(url, true, offset, etag);
+    return start_playback(url, true, offset, etag, 0);
 }
