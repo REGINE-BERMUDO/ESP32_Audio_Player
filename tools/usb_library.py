@@ -1,0 +1,105 @@
+"""Serve Pocket Player's six track slots over the ESP32-S3 native USB port."""
+
+import argparse
+from contextlib import ExitStack
+from pathlib import Path
+import struct
+import zlib
+
+
+REQUEST = struct.Struct("<4sIII")
+REPLY = struct.Struct("<4sIHHI")
+BLOCK_SIZE = 4096
+TRACK_COUNT = 6
+
+
+def audio_bounds(stream):
+    """Skip a valid leading ID3v2 tag so cover art stays on the laptop."""
+    end = stream.seek(0, 2)
+    stream.seek(0)
+    header = stream.read(10)
+    if len(header) < 10 or header[:3] != b"ID3" or header[3] not in (2, 3, 4):
+        return 0, end
+    if any(byte & 0x80 for byte in header[6:10]):
+        return 0, end
+    size = 0
+    for byte in header[6:10]:
+        size = (size << 7) | byte
+    start = 10 + size + (10 if header[3] == 4 and header[5] & 0x10 else 0)
+    return (start, end - start) if start < end else (0, end)
+
+
+def serve(port, files):
+    inventory = sum(1 << (slot - 1) for slot in files)
+    backlog = bytearray()
+    while True:
+        backlog.extend(port.read(max(1, min(256, port.in_waiting))))
+        while len(backlog) >= REQUEST.size:
+            start = backlog.find(b"PPLQ")
+            if start < 0:
+                del backlog[:-3]
+                break
+            if start:
+                del backlog[:start]
+            if len(backlog) < REQUEST.size:
+                break
+            _, sequence, slot, offset = REQUEST.unpack_from(backlog)
+            del backlog[:REQUEST.size]
+            status = 0
+            payload = b""
+            try:
+                if slot == 0 and offset == 0:
+                    payload = bytes([inventory])
+                elif slot in files:
+                    stream, start, length = files[slot]
+                    if offset > length:
+                        raise ValueError("Track offset out of range")
+                    stream.seek(start + offset)
+                    expected = min(BLOCK_SIZE, length - offset)
+                    payload = stream.read(expected)
+                    if len(payload) != expected:
+                        raise OSError("Track changed while the library was running")
+                else:
+                    status = 1
+            except (OSError, ValueError):
+                status, payload = 1, b""
+            header = REPLY.pack(b"PPLR", sequence, status, len(payload), zlib.crc32(payload))
+            port.write(header + payload)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", help="Native USB COM port, for example COM7")
+    parser.add_argument("folder", type=Path, help="Folder with track01.mp3 through track06.mp3")
+    args = parser.parse_args()
+    try:
+        import serial
+    except ImportError:
+        parser.error("PySerial is required. Run this script with your PlatformIO Python interpreter.")
+
+    try:
+        with ExitStack() as stack:
+            files = {}
+            for slot in range(1, TRACK_COUNT + 1):
+                path = args.folder / f"track{slot:02}.mp3"
+                if path.is_file() and path.stat().st_size > 0:
+                    stream = stack.enter_context(path.open("rb"))
+                    files[slot] = stream, *audio_bounds(stream)
+            if not files:
+                parser.error("No track01.mp3 through track06.mp3 files in the folder")
+            port = serial.Serial(port=None, baudrate=115200, timeout=0.2, write_timeout=1)
+            port.port = args.port
+            port.dtr = False
+            port.rts = False
+            port.open()
+            stack.enter_context(port)
+            print(f"USB library ready on {args.port} with {len(files)} track(s). Press Ctrl+C to stop.")
+            serve(port, files)
+    except KeyboardInterrupt:
+        return
+    except (OSError, serial.SerialException) as error:
+        parser.exit(1, f"USB library: {error}\n")
+
+
+if __name__ == "__main__":
+    main()
