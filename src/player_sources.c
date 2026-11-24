@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <sys/stat.h>
 
+#include "cloud_library.h"
 #include "esp_log.h"
 #include "esp_spiffs.h"
 #include "mp3_player.h"
@@ -44,19 +45,15 @@ static void flash_path(char path[TRACK_PATH_SIZE], size_t index)
 
 uint32_t player_source_scan(player_source_t source)
 {
+    if (source == PLAYER_SOURCE_BLUETOOTH) {
+        return 0;
+    }
     const size_t count = player_playlist_count();
-    const uint32_t catalog = (UINT32_C(1) << count) - 1;
     if (source == PLAYER_SOURCE_CLOUD) {
-        uint32_t tracks = 0;
-        for (size_t index = 0; index < count; ++index) {
-            if (player_playlist_track(index)->url) {
-                tracks |= UINT32_C(1) << index;
-            }
-        }
-        return tracks;
+        return cloud_library_scan();
     }
     if (source == PLAYER_SOURCE_USB) {
-        return usb_library_scan() & catalog;
+        return usb_library_scan();
     }
     uint32_t tracks = 0;
     if (s_flash_mounted) {
@@ -70,6 +67,22 @@ uint32_t player_source_scan(player_source_t source)
         }
     }
     return tracks;
+}
+
+void player_source_copy_title(player_source_t source, size_t index, char *title, size_t size)
+{
+    const player_track_t *track = player_playlist_track(index);
+    snprintf(title, size, "%s", track ? track->title : "");
+    if (!track && source == PLAYER_SOURCE_USB) {
+        usb_library_copy_title(index, title, size);
+    } else if (!track && source == PLAYER_SOURCE_CLOUD) {
+        cloud_library_copy_title(index, title, size);
+    }
+    for (size_t byte = 0; byte < size && title[byte]; ++byte) {
+        if ((unsigned char)title[byte] < ' ') {
+            title[byte] = ' ';
+        }
+    }
 }
 
 size_t player_source_track_index(uint32_t tracks, size_t position)
@@ -87,15 +100,19 @@ size_t player_source_track_index(uint32_t tracks, size_t position)
 
 esp_err_t player_source_play(player_source_t source, size_t track_index)
 {
-    const player_track_t *track = player_playlist_track(track_index);
-    if (!track || (source == PLAYER_SOURCE_CLOUD && !track->url)) {
-        return ESP_ERR_NOT_FOUND;
-    }
-    if (source == PLAYER_SOURCE_CLOUD) {
-        return mp3_player_start_url_at(track->url, track->audio_offset, track->etag);
-    }
-    if (source == PLAYER_SOURCE_USB) {
+    if (source == PLAYER_SOURCE_USB && track_index < PLAYER_TRACK_LIMIT) {
         return mp3_player_start_usb((unsigned)track_index + 1);
+    }
+    const player_track_t *track = player_playlist_track(track_index);
+    if (source == PLAYER_SOURCE_CLOUD) {
+        if (track && track->url) {
+            return mp3_player_start_url_at(track->url, track->audio_offset, track->etag);
+        }
+        char url[CLOUD_URL_BYTES];
+        return cloud_library_copy_url(track_index, url) ? mp3_player_start_url(url) : ESP_ERR_NOT_FOUND;
+    }
+    if (source != PLAYER_SOURCE_FLASH || !track) {
+        return ESP_ERR_NOT_FOUND;
     }
     char path[TRACK_PATH_SIZE];
     flash_path(path, track_index);

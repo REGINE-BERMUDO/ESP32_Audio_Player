@@ -1,10 +1,11 @@
 # Description
 
 Pocket Player plays MP3s from the cloud, onboard flash, or a USB-connected laptop.
+Bluetooth In plays phone audio through the same wired speaker.
 A 128×64 OLED shows each song's title, artist, pixel artwork, playback progress,
 and volume.
 
-## ESP32-S3 three-source player
+## ESP32-S3 playback modes
 
 Use the `esp32s3` environment for the ESP32-S3-N16R8. Unplug USB before moving
 the signal wires. Connect the amplifier and OLED grounds to ESP32 ground.
@@ -22,7 +23,7 @@ its three audio inputs on the S3. Connect both boards and the amplifier to a
 shared ground. Each ESP32 uses its own USB cable.
 
 1. Upload the firmware with `pio run -e esp32s3 -t upload`.
-2. Hold Middle for about one second to cycle **CLOUD → SPIFFS → USB → CLOUD**.
+2. Hold Middle for about one second to cycle **CLOUD → SPIFFS → USB → BT IN → CLOUD**.
    The OLED appends `V` for volume controls or `T` for track controls. Double-click
    Middle to switch between those controls.
 3. Power-cycle with Wi-Fi unavailable, then select **SPIFFS**. Verify that a local
@@ -44,6 +45,11 @@ marked USB or OTG) to the laptop. The bridge finds this port automatically
 and reconnects if the cable is unplugged. Run it with a Python interpreter
 that has PySerial installed.
 
+After installing this firmware, restart any already-running copy of the bridge
+once so it loads the updated script. You can then copy up to nine additional
+MP3s into `usb-music/` using their normal filenames. The player checks the folder
+while idle or between tracks and shows the filenames as titles.
+
 ```powershell
 python tools/usb_library.py
 ```
@@ -56,13 +62,42 @@ for firmware logs if your board exposes it separately.
 | --- | --- |
 | `CONNECT USB` | Connect the native USB socket with a data cable. |
 | `RUN BRIDGE` | Start the Python bridge and leave it open. |
-| `NO MP3S` | Put numbered tracks in `usb-music/` and restart the bridge. |
+| `NO MP3S` | Put MP3s in `usb-music/`. |
+
+### Bluetooth In
+
+Upload both firmware profiles before adding any wires between the boards.
+The WROOM's Bluetooth firmware configures G27 and G25 as clock inputs.
+
+```powershell
+pio run -e esp32_bt_receiver -t upload --upload-port COM3
+pio run -e esp32s3 -t upload --upload-port COM10
+```
+
+COM3 and COM10 are the WROOM and S3 UART port numbers on the demo laptop.
+Check `pio device list` if Windows assigns different ports.
+
+Unplug both boards and add these connections. Keep the amplifier's BCLK,
+LRC and DIN on the S3 and its VIN on the WROOM's V5.
+
+| ESP32-S3 | ESP32-WROOM | Signal direction |
+| --- | --- | --- |
+| GPIO4, also connected to amplifier BCLK | G27 | Clock from S3 |
+| GPIO5, also connected to amplifier LRC | G25 | Frame clock from S3 |
+| GPIO17 | G26 | Audio data from WROOM |
+| GPIO18 | G13 | Receiver enable from S3 |
+| GPIO16 | G14 | Audio active from WROOM |
+| GND | GND | Shared ground |
+
+Power both boards over USB. Select **BT IN** on the OLED, pair your phone
+with **Pocket Player** in Bluetooth settings, and play a song from the phone.
+The phone controls what plays. Use the player's volume buttons in **V** mode.
 
 ### Track slots
 
-Name the local copies as listed below. Missing slots are skipped. Both music
-folders are Git-ignored. CLOUD has six configured tracks, while SPIFFS and USB
-also include slot 07.
+Use these numbered filenames for SPIFFS. USB also recognizes them and uses the
+matching built-in titles and artwork. Missing slots are skipped. Both music
+folders are Git-ignored.
 
 | File | Title |
 | --- | --- |
@@ -75,6 +110,14 @@ also include slot 07.
 | `track07.mp3` | Dahon Na Laya |
 
 ## Cloud playback test
+
+Add MP3s you have permission to host to the top level of `main` in the
+[`pocket-player-demo` repository](https://github.com/xavieryyyyyy/pocket-player-demo).
+The player checks GitHub on the first Wi-Fi connection in Cloud mode, then
+at most once every two minutes while idle or between tracks. It supports nine
+additional filenames alongside the six built-in entries. If GitHub is
+unreachable, the player keeps its last catalog. No firmware upload is needed
+for these library changes.
 
 1. Copy `include/wifi_credentials.example.h` to `include/wifi_credentials.h`.
 2. Set the network name and password in the copy. Use a 2.4 GHz network or hotspot.

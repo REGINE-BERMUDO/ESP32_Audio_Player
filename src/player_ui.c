@@ -23,6 +23,7 @@
 #define UI_TITLE_X 34
 #define UI_PROGRESS_WIDTH (UI_WIDTH - 2 * UI_MARGIN)
 #define UI_THUMB_WIDTH 3
+#define UI_BLUETOOTH_INDEX (SIZE_MAX - 1)
 
 static const char *TAG = "PlayerUI";
 static TaskHandle_t s_ui_task;
@@ -40,8 +41,10 @@ static lv_obj_t *s_transport;
 static lv_obj_t *s_elapsed;
 static lv_obj_t *s_duration;
 static lv_obj_t *s_volume;
+static lv_obj_t *s_progress_rail;
 static lv_obj_t *s_progress_fill;
 static lv_obj_t *s_progress_thumb;
+static bool s_bluetooth_screen;
 static uint32_t s_drawn_progress;
 static uint32_t s_elapsed_ms;
 static uint32_t s_elapsed_playback_id;
@@ -123,13 +126,18 @@ static void update_time(lv_obj_t *label, uint32_t ms)
     update_label(label, text);
 }
 
-static void update_track(size_t index)
+static void update_track(player_source_t source, size_t index, const player_track_t *track)
 {
-    if (index == s_drawn_track) {
+    char title[PLAYER_TITLE_BYTES];
+    bool bluetooth = index == UI_BLUETOOTH_INDEX;
+    if (bluetooth) {
+        snprintf(title, sizeof(title), "Phone audio");
+    } else {
+        player_source_copy_title(source, index, title, sizeof(title));
+    }
+    if (index == s_drawn_track && strcmp(title, lv_label_get_text(s_track)) == 0) {
         return;
     }
-    const player_track_t *track = player_playlist_track(index);
-    const char *title = track ? track->title : "";
     lv_point_t title_size;
     lv_text_get_size(&title_size, title, &lv_font_montserrat_14, 0, 0,
                      LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
@@ -137,8 +145,12 @@ static void update_track(size_t index)
                                  ? &lv_font_montserrat_12 : &lv_font_montserrat_14;
     lv_obj_set_style_text_font(s_track, title_font, 0);
     update_label(s_track, title);
-    update_label(s_artist, track ? track->artist : "");
-    update_time(s_duration, track ? track->duration_ms : 0);
+    update_label(s_artist, bluetooth ? "Pocket Player" : track ? track->artist : "");
+    if (track && track->duration_ms) {
+        update_time(s_duration, track->duration_ms);
+    } else {
+        update_label(s_duration, "--:--");
+    }
 
     for (unsigned y = 0; y < PLAYER_TRACK_ART_SIZE; y++) {
         for (unsigned x = 0; x < PLAYER_TRACK_ART_SIZE; x++) {
@@ -153,7 +165,7 @@ static void update_track(size_t index)
 static void update_progress(uint32_t elapsed_ms, uint32_t total_ms)
 {
     const unsigned travel = UI_PROGRESS_WIDTH - UI_THUMB_WIDTH;
-    if (elapsed_ms > total_ms) {
+    if (total_ms && elapsed_ms > total_ms) {
         elapsed_ms = total_ms;
     }
     update_time(s_elapsed, elapsed_ms);
@@ -182,10 +194,19 @@ static void update_now_playing(lv_timer_t *timer)
     unsigned selection = s_selection;
     size_t position = selection & 0xffu;
     player_source_t source = (selection >> 8) & 0xffu;
+    bool bluetooth = source == PLAYER_SOURCE_BLUETOOTH;
     uint32_t tracks = selection >> 16;
-    size_t index = player_source_track_index(tracks, position);
-    update_track(index);
+    size_t index = bluetooth ? UI_BLUETOOTH_INDEX : player_source_track_index(tracks, position);
     const player_track_t *track = player_playlist_track(index);
+    update_track(source, index, track);
+    if (bluetooth != s_bluetooth_screen) {
+        lv_obj_t *progress_objects[] = {s_elapsed, s_duration, s_progress_rail,
+                                        s_progress_fill, s_progress_thumb};
+        for (size_t i = 0; i < sizeof(progress_objects) / sizeof(progress_objects[0]); ++i) {
+            lv_obj_set_flag(progress_objects[i], LV_OBJ_FLAG_HIDDEN, bluetooth);
+        }
+        s_bluetooth_screen = bluetooth;
+    }
     mp3_info_t info;
     bool playing = mp3_player_is_playing();
     bool paused = mp3_player_is_paused();
@@ -204,13 +225,13 @@ static void update_now_playing(lv_timer_t *timer)
     char text[16];
     snprintf(text, sizeof(text), "%02u/%02u", tracks ? (unsigned)position + 1 : 0,
              (unsigned)__builtin_popcount(tracks));
-    update_label(s_track_count, text);
+    update_label(s_track_count, bluetooth ? "" : text);
     mp3_volume_state_t volume = mp3_player_get_volume_state();
     snprintf(text, sizeof(text), "%s %d%%", volume.muted ? "MUTED" : "VOL", volume.percent);
     update_label(s_volume, text);
     bool volume_mode = player_buttons_volume_mode();
 #if CONFIG_IDF_TARGET_ESP32S3
-    static const char *const source_names[] = {"CLOUD", "SPIFFS", "USB"};
+    static const char *const source_names[] = {"CLOUD", "SPIFFS", "USB", "BT IN"};
     snprintf(text, sizeof(text), "%s %c", source_names[source], volume_mode ? 'V' : 'T');
     update_label(s_mode, text);
 #else
@@ -220,7 +241,15 @@ static void update_now_playing(lv_timer_t *timer)
     bool loading = opening || (playing && s_elapsed_ms == 0);
     bool buffering = mp3_player_is_buffering();
     const char *status = "READY";
-    if (!tracks) {
+    if (bluetooth) {
+        if (opening) {
+            status = "LOADING";
+        } else if (!playing) {
+            status = "BT ERROR";
+        } else {
+            status = mp3_player_bluetooth_active() ? "PLAYING" : "PAIR PHONE";
+        }
+    } else if (!tracks) {
         status = opening ? "LOADING" : source == PLAYER_SOURCE_USB ? usb_status_text() : "NO TRACKS";
     } else if (!ready && (!playing || buffering || !have_info)) {
         status = "OFFLINE";
@@ -252,6 +281,7 @@ void player_ui_set_loading(bool loading)
 void player_ui_select_source(player_source_t source, uint32_t tracks, size_t position)
 {
     /* Publish source, available tracks and selection as one display snapshot. */
+    _Static_assert(PLAYER_TRACK_LIMIT <= 16, "Track mask must fit in the UI snapshot");
     s_selection = (tracks << 16) | ((unsigned)source << 8) | (unsigned)position;
 }
 
@@ -276,7 +306,7 @@ esp_err_t player_ui_start(void)
     lv_obj_set_style_bg_color(screen, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(screen, LV_OPA_COVER, 0);
     lv_obj_t *tile = add_block(screen, UI_MARGIN, 12, UI_TILE_SIZE, UI_TILE_SIZE, 3);
-    lv_obj_t *rail = add_block(screen, UI_MARGIN, 41, UI_PROGRESS_WIDTH, 1, 0);
+    s_progress_rail = add_block(screen, UI_MARGIN, 41, UI_PROGRESS_WIDTH, 1, 0);
     s_progress_fill = add_block(screen, UI_MARGIN, 40, 1, 3, 0);
     s_progress_thumb = add_block(screen, UI_MARGIN, 39, UI_THUMB_WIDTH, 5, 1);
 
@@ -290,7 +320,7 @@ esp_err_t player_ui_start(void)
     s_status = add_label(screen, "", LV_ALIGN_BOTTOM_LEFT, UI_MARGIN, 0);
     s_transport = add_label(screen, "", LV_ALIGN_BOTTOM_MID, 8, 0);
     s_artwork = lv_canvas_create(screen);
-    if (!tile || !rail || !s_progress_fill || !s_progress_thumb || !s_mode || !s_transport ||
+    if (!tile || !s_progress_rail || !s_progress_fill || !s_progress_thumb || !s_mode || !s_transport ||
         !s_track || !s_artist || !s_track_count || !s_artwork || !s_status ||
         !s_elapsed || !s_duration || !s_volume) {
         goto cleanup;
@@ -305,7 +335,7 @@ esp_err_t player_ui_start(void)
                          LV_COLOR_FORMAT_L8);
     const int art_inset = (UI_TILE_SIZE - PLAYER_TRACK_ART_SIZE) / 2;
     lv_obj_set_pos(s_artwork, UI_MARGIN + art_inset, 12 + art_inset);
-    s_drawn_track = SIZE_MAX - 1;
+    s_drawn_track = SIZE_MAX - 2;
     s_drawn_progress = UINT32_MAX;
     update_now_playing(NULL);
 

@@ -1,3 +1,4 @@
+#include "cloud_library.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -20,6 +21,7 @@
 #define PLAYLIST_STACK_BYTES (12 * 1024)
 #define TRACK_SETTLE_MS 200
 #define USB_RESCAN_MS 500
+#define CLOUD_RESCAN_MS 120000
 
 static const char *TAG = "Main";
 
@@ -54,6 +56,8 @@ static void run_playlist(void *arg)
     bool source_changed = false;
     TickType_t last_skip = 0;
     TickType_t last_scan = 0;
+    TickType_t last_cloud_check = 0;
+    bool checked_cloud = false;
 
     for (;;) {
         player_track_action_t action;
@@ -84,6 +88,9 @@ static void run_playlist(void *arg)
         }
 
         if (pressed && action == PLAYER_TRACK_TOGGLE) {
+            if (source == PLAYER_SOURCE_BLUETOOTH) {
+                continue;
+            }
             if (playing && !stopping) {
                 bool paused = !mp3_player_is_paused();
                 if (mp3_player_set_paused(paused) == ESP_OK) {
@@ -120,20 +127,49 @@ static void run_playlist(void *arg)
             continue;
         }
         TickType_t now = xTaskGetTickCount();
-        if (source_changed ||
-            (source == PLAYER_SOURCE_USB && !completed && (!pending_play || !tracks) &&
-             now - last_scan >= pdMS_TO_TICKS(USB_RESCAN_MS))) {
+        bool cloud_due = source == PLAYER_SOURCE_CLOUD && wifi_connection_is_ready() &&
+                         (!checked_cloud || now - last_cloud_check >= pdMS_TO_TICKS(CLOUD_RESCAN_MS));
+        bool usb_due = source == PLAYER_SOURCE_USB && now - last_scan >= pdMS_TO_TICKS(USB_RESCAN_MS);
+        if (source_changed || usb_due || cloud_due) {
             last_scan = now;
-            uint32_t scanned = player_source_scan(source);
+            uint32_t scanned;
+            if (cloud_due) {
+                checked_cloud = true;
+                last_cloud_check = now;
+                scanned = cloud_library_refresh();
+            } else {
+                scanned = player_source_scan(source);
+            }
             if (source_changed || tracks != scanned) {
+                size_t index = player_source_track_index(tracks, selected);
                 tracks = scanned;
-                selected = 0;
+                if (index == SIZE_MAX || !tracks) {
+                    selected = 0;
+                } else {
+                    uint32_t bit = UINT32_C(1) << index;
+                    selected = __builtin_popcount(tracks & (bit - 1)) % __builtin_popcount(tracks);
+                    if (completed && !(tracks & bit)) {
+                        /* The new selection already points to the next available slot. */
+                        pending_play = true;
+                        completed = false;
+                    }
+                }
                 mp3_player_reset_info();
-                player_ui_set_loading(tracks && pending_play);
+                player_ui_set_loading((tracks || source == PLAYER_SOURCE_BLUETOOTH) && pending_play);
                 player_ui_select_source(source, tracks, selected);
-                completed = false;
             }
             source_changed = false;
+        }
+        if (source == PLAYER_SOURCE_BLUETOOTH) {
+            if (pending_play) {
+                pending_play = false;
+                esp_err_t err = mp3_player_start_bluetooth();
+                player_ui_set_loading(false);
+                if (err != ESP_OK) {
+                    ESP_LOGE(TAG, "Could not start Bluetooth In: %s", esp_err_to_name(err));
+                }
+            }
+            continue;
         }
         size_t count = (size_t)__builtin_popcount(tracks);
         if (!count) {
