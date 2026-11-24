@@ -1,7 +1,7 @@
 """Serve Pocket Player's seven track slots over the ESP32-S3 native USB port."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from pathlib import Path
 import struct
 import time
@@ -113,12 +113,7 @@ def wait_for_bridge(serial, list_ports, requested, files):
         time.sleep(1)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("port", nargs="?", default="auto", help="Native USB COM port or auto (default)")
-    parser.add_argument("folder", nargs="?", type=Path, default=DEFAULT_LIBRARY,
-                        help=f"Folder with track01.mp3 through track{TRACK_COUNT:02}.mp3 (default: usb-music)")
-    args = parser.parse_args()
+def run_library(args, parser):
     try:
         import serial
         from serial.tools import list_ports
@@ -139,6 +134,22 @@ def main():
         return
     except (OSError, ValueError) as error:
         parser.exit(1, f"USB library: {error}\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("port", nargs="?", default="auto", help="Native USB COM port or auto (default)")
+    parser.add_argument("folder", nargs="?", type=Path, default=DEFAULT_LIBRARY,
+                        help=f"Folder with track01.mp3 through track{TRACK_COUNT:02}.mp3 (default: usb-music)")
+    parser.add_argument("--log", type=Path, help="Write status here when running without a terminal")
+    args = parser.parse_args()
+    if args.log is None:
+        run_library(args, parser)
+        return
+    args.log.parent.mkdir(parents=True, exist_ok=True)
+    with args.log.open("a", encoding="utf-8", buffering=1) as log:
+        with redirect_stdout(log), redirect_stderr(log):
+            run_library(args, parser)
 
 
 if __name__ == "__main__":
