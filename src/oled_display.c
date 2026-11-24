@@ -1,4 +1,5 @@
 #include "oled_display.h"
+#include "player_pins.h"
 
 #include <stdint.h>
 #include "driver/i2c_master.h"
@@ -27,8 +28,8 @@ esp_err_t oled_display_init(void)
 
     i2c_master_bus_config_t bus_config = {
         .i2c_port = I2C_NUM_0,
-        .sda_io_num = GPIO_NUM_21,
-        .scl_io_num = GPIO_NUM_22,
+        .sda_io_num = PLAYER_SDA,
+        .scl_io_num = PLAYER_SCL,
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .glitch_ignore_cnt = 7,
         .flags.enable_internal_pullup = true,

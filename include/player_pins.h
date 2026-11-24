@@ -1,0 +1,27 @@
+#ifndef PLAYER_PINS_H
+#define PLAYER_PINS_H
+
+#include "driver/gpio.h"
+#include "sdkconfig.h"
+
+#if CONFIG_IDF_TARGET_ESP32S3
+#define PLAYER_BCLK GPIO_NUM_4
+#define PLAYER_WS GPIO_NUM_5
+#define PLAYER_DOUT GPIO_NUM_6
+#define PLAYER_SDA GPIO_NUM_8
+#define PLAYER_SCL GPIO_NUM_9
+#define PLAYER_LEFT GPIO_NUM_10
+#define PLAYER_MIDDLE GPIO_NUM_11
+#define PLAYER_RIGHT GPIO_NUM_12
+#else
+#define PLAYER_BCLK GPIO_NUM_27
+#define PLAYER_WS GPIO_NUM_25
+#define PLAYER_DOUT GPIO_NUM_26
+#define PLAYER_SDA GPIO_NUM_21
+#define PLAYER_SCL GPIO_NUM_22
+#define PLAYER_LEFT GPIO_NUM_32
+#define PLAYER_MIDDLE GPIO_NUM_33
+#define PLAYER_RIGHT GPIO_NUM_13
+#endif
+
+#endif

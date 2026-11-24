@@ -10,6 +10,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "mp3_player.h"
+#include "player_pins.h"
 
 #define POLL_MS 10
 #define DEBOUNCE_SAMPLES 3
@@ -39,9 +40,9 @@ static TaskHandle_t s_task;
 static QueueHandle_t s_track_actions;
 static atomic_bool s_volume_mode = true;
 static button_t s_buttons[BUTTON_COUNT] = {
-    [BUTTON_LEFT] = {.pin = GPIO_NUM_32},
-    [BUTTON_MIDDLE] = {.pin = GPIO_NUM_33},
-    [BUTTON_RIGHT] = {.pin = GPIO_NUM_13},
+    [BUTTON_LEFT] = {.pin = PLAYER_LEFT},
+    [BUTTON_MIDDLE] = {.pin = PLAYER_MIDDLE},
+    [BUTTON_RIGHT] = {.pin = PLAYER_RIGHT},
 };
 
 /* Accept a change only after three matching samples. Report presses only. */

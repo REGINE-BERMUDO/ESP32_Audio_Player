@@ -5,6 +5,7 @@
 #include "mp3_player.h"
 #include "oled_display.h"
 #include "player_buttons.h"
+#include "player_pins.h"
 #include "player_ui.h"
 #include "wifi_connection.h"
 
@@ -115,7 +116,7 @@ void app_main(void)
         ESP_LOGE(TAG, "Wi-Fi setup failed: %s", esp_err_to_name(err));
     }
 
-    err = mp3_player_init(GPIO_NUM_27, GPIO_NUM_25, GPIO_NUM_26);  /* BCLK, WS, DOUT */
+    err = mp3_player_init(PLAYER_BCLK, PLAYER_WS, PLAYER_DOUT);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Audio setup failed: %s", esp_err_to_name(err));
         return;
