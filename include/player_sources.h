@@ -10,7 +10,6 @@ typedef enum {
     PLAYER_SOURCE_CLOUD,
     PLAYER_SOURCE_FLASH,
     PLAYER_SOURCE_USB,
-    PLAYER_SOURCE_BLUETOOTH,
     PLAYER_SOURCE_COUNT,
 } player_source_t;
 
