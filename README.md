@@ -17,6 +17,9 @@ the signal wires. Connect the amplifier and OLED grounds to ESP32 ground.
 
 Power the OLED from 3V3 and the MAX98357A from 5V. Wire the speaker across the
 amplifier's two speaker outputs. Keep GPIO19 and GPIO20 available for native USB.
+For the tested split-power setup, connect amplifier VIN to WROOM V5 and keep
+its three audio inputs on the S3. Connect both boards and the amplifier to a
+shared ground. Each ESP32 uses its own USB cable.
 
 1. Upload the firmware with `pio run -e esp32s3 -t upload`.
 2. Hold Middle for about one second to cycle **CLOUD → SPIFFS → USB → CLOUD**.
@@ -37,17 +40,23 @@ after upload.
 ### USB library
 
 Put MP3 originals in `usb-music/`. Connect the S3's **native USB** port (often
-marked USB or OTG) to the laptop. Run the bridge with a Python interpreter that
-has PySerial installed. Replace `COM7` with the native USB COM port from
-`pio device list`.
+marked USB or OTG) to the laptop. The bridge finds this port automatically
+and reconnects if the cable is unplugged. Run it with a Python interpreter
+that has PySerial installed.
 
 ```powershell
-python tools/usb_library.py COM7 usb-music
+python tools/usb_library.py
 ```
 
 PlatformIO's Python environment includes PySerial. Close the bridge before
 uploading or opening another program on that COM port. Use the USB-to-UART port
 for firmware logs if your board exposes it separately.
+
+| OLED message | What to do |
+| --- | --- |
+| `CONNECT USB` | Connect the native USB socket with a data cable. |
+| `RUN BRIDGE` | Start the Python bridge and leave it open. |
+| `NO MP3S` | Put numbered tracks in `usb-music/` and restart the bridge. |
 
 ### Track slots
 

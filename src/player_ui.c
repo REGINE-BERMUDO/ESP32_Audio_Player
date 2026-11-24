@@ -13,6 +13,7 @@
 #include "oled_display.h"
 #include "player_buttons.h"
 #include "player_playlist.h"
+#include "usb_library.h"
 #include "wifi_connection.h"
 
 #define UI_WIDTH 128
@@ -42,6 +43,8 @@ static lv_obj_t *s_volume;
 static lv_obj_t *s_progress_fill;
 static lv_obj_t *s_progress_thumb;
 static uint32_t s_drawn_progress;
+static uint32_t s_elapsed_ms;
+static uint32_t s_elapsed_playback_id;
 _Alignas(4) static uint8_t s_draw_buffer[UI_WIDTH * UI_HEIGHT];
 static uint8_t s_oled_frame[UI_WIDTH * UI_HEIGHT / 8];
 
@@ -126,7 +129,7 @@ static void update_track(size_t index)
         return;
     }
     const player_track_t *track = player_playlist_track(index);
-    const char *title = track ? track->title : "No tracks";
+    const char *title = track ? track->title : "";
     lv_point_t title_size;
     lv_text_get_size(&title_size, title, &lv_font_montserrat_14, 0, 0,
                      LV_COORD_MAX, LV_TEXT_FLAG_EXPAND);
@@ -162,6 +165,17 @@ static void update_progress(uint32_t elapsed_ms, uint32_t total_ms)
     }
 }
 
+static const char *usb_status_text(void)
+{
+    switch (usb_library_status()) {
+    case USB_LIBRARY_WAIT_CABLE: return "CONNECT USB";
+    case USB_LIBRARY_WAIT_BRIDGE: return "RUN BRIDGE";
+    case USB_LIBRARY_EMPTY: return "NO MP3S";
+    case USB_LIBRARY_READY: return "READY";
+    default: return "USB ERROR";
+    }
+}
+
 static void update_now_playing(lv_timer_t *timer)
 {
     (void)timer;
@@ -175,8 +189,18 @@ static void update_now_playing(lv_timer_t *timer)
     mp3_info_t info;
     bool playing = mp3_player_is_playing();
     bool paused = mp3_player_is_paused();
-    bool have_info = mp3_player_get_info(&info);
-    update_progress(have_info && track ? info.elapsed_ms : 0, track ? track->duration_ms : 0);
+    bool opening = s_loading;
+    bool have_info = tracks && !opening && mp3_player_get_info(&info);
+    if (!have_info || info.playback_id != s_elapsed_playback_id) {
+        s_elapsed_ms = 0;
+    }
+    if (have_info) {
+        s_elapsed_playback_id = info.playback_id;
+        if (info.elapsed_ms > s_elapsed_ms) {
+            s_elapsed_ms = info.elapsed_ms;
+        }
+    }
+    update_progress(s_elapsed_ms, track ? track->duration_ms : 0);
     char text[16];
     snprintf(text, sizeof(text), "%02u/%02u", tracks ? (unsigned)position + 1 : 0,
              (unsigned)__builtin_popcount(tracks));
@@ -193,14 +217,14 @@ static void update_now_playing(lv_timer_t *timer)
     update_label(s_mode, volume_mode ? "VOLUME" : "TRACK");
 #endif
     bool ready = source != PLAYER_SOURCE_CLOUD || wifi_connection_is_ready();
-    bool loading = s_loading || (playing && !have_info);
+    bool loading = opening || (playing && s_elapsed_ms == 0);
     bool buffering = mp3_player_is_buffering();
     const char *status = "READY";
     if (!tracks) {
-        status = source == PLAYER_SOURCE_USB ? "CHECK USB" : "NO TRACKS";
-    } else if (!ready) {
+        status = opening ? "LOADING" : source == PLAYER_SOURCE_USB ? usb_status_text() : "NO TRACKS";
+    } else if (!ready && (!playing || buffering || !have_info)) {
         status = "OFFLINE";
-    } else if (paused) {
+    } else if (paused && !opening) {
         status = "PAUSED";
     } else if (loading) {
         status = "LOADING";
@@ -210,7 +234,8 @@ static void update_now_playing(lv_timer_t *timer)
         status = "PLAYING";
     }
     update_label(s_status, status);
-    bool show_transport = tracks && !volume_mode && ready && (paused || (!loading && !buffering));
+    bool show_transport = tracks && !volume_mode && ready && !opening &&
+                          (paused || (!loading && !buffering));
     const char *transport = "";
     if (show_transport) {
         transport = playing && !paused ? LV_SYMBOL_PREV " " LV_SYMBOL_PAUSE " " LV_SYMBOL_NEXT
@@ -284,7 +309,7 @@ esp_err_t player_ui_start(void)
     s_drawn_progress = UINT32_MAX;
     update_now_playing(NULL);
 
-    lv_timer_t *timer = lv_timer_create(update_now_playing, 100, NULL);
+    lv_timer_t *timer = lv_timer_create(update_now_playing, 40, NULL);
     if (!timer) {
         goto cleanup;
     }

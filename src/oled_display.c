@@ -2,6 +2,7 @@
 #include "player_pins.h"
 
 #include <stdint.h>
+#include <string.h>
 #include "driver/i2c_master.h"
 #include "esp_check.h"
 #include "esp_lcd_panel_io.h"
@@ -18,6 +19,8 @@ static const char *TAG = "OLED";
 static i2c_master_bus_handle_t s_bus = NULL;
 static esp_lcd_panel_io_handle_t s_io = NULL;
 static esp_lcd_panel_handle_t s_panel = NULL;
+static uint8_t s_last_frame[OLED_WIDTH * OLED_HEIGHT / 8];
+static bool s_last_frame_valid;
 
 esp_err_t oled_display_init(void)
 {
@@ -95,8 +98,7 @@ esp_err_t oled_display_show_test_pattern(void)
         pattern[i] = ((i / 16) % 2 == 0) ? 0xFF : 0x00;
     }
 
-    return esp_lcd_panel_draw_bitmap(
-        s_panel, 0, 0, OLED_WIDTH, OLED_HEIGHT, pattern);
+    return oled_display_draw_frame(pattern, sizeof(pattern));
 }
 
 esp_err_t oled_display_draw_frame(const uint8_t *pixels, size_t size)
@@ -108,6 +110,32 @@ esp_err_t oled_display_draw_frame(const uint8_t *pixels, size_t size)
         pixels && size == OLED_WIDTH * OLED_HEIGHT / 8,
         ESP_ERR_INVALID_ARG, TAG, "Invalid frame buffer");
 
-    return esp_lcd_panel_draw_bitmap(
-        s_panel, 0, 0, OLED_WIDTH, OLED_HEIGHT, pixels);
+    if (!s_last_frame_valid) {
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_draw_bitmap(s_panel, 0, 0, OLED_WIDTH, OLED_HEIGHT, pixels),
+                            TAG, "Draw full OLED frame");
+        memcpy(s_last_frame, pixels, size);
+        s_last_frame_valid = true;
+        return ESP_OK;
+    }
+
+    /* The SSD1306 sends one byte per column per eight-row page. */
+    for (int page = 0; page < OLED_HEIGHT / 8; ++page) {
+        const uint8_t *next = pixels + page * OLED_WIDTH;
+        uint8_t *last = s_last_frame + page * OLED_WIDTH;
+        int start = 0, end = OLED_WIDTH;
+        while (start < end && next[start] == last[start]) {
+            ++start;
+        }
+        if (start == end) {
+            continue;
+        }
+        while (next[end - 1] == last[end - 1]) {
+            --end;
+        }
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_draw_bitmap(s_panel, start, page * 8,
+                                                      end, page * 8 + 8, next + start),
+                            TAG, "Draw changed OLED columns");
+        memcpy(last + start, next + start, end - start);
+    }
+    return ESP_OK;
 }

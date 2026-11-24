@@ -66,6 +66,7 @@ static const char *TAG = "mp3_player";
 typedef struct {
     int                  fd;
     unsigned             usb_slot;
+    uint32_t             playback_id;
     esp_http_client_handle_t http;
     char                 *url;
     char                 http_etag[80];
@@ -79,8 +80,17 @@ typedef struct {
     atomic_bool          stop;        /* decoder tells the reader to quit */
 } play_ctx_t;
 
+typedef struct {
+    mp3_info_t info;
+    uint64_t queued_us;
+    int64_t queued_at_us;
+    uint32_t dma_tail_us;
+} playback_snapshot_t;
+
 static i2s_chan_handle_t s_tx;
 static uint32_t          s_rate = 44100;
+static uint32_t          s_next_playback_id;
+static int64_t           s_last_pcm_write_us;
 static bool              s_i2s_on;
 static int               s_pcm_gain;
 static atomic_bool       s_stop;
@@ -103,7 +113,7 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
         return ESP_ERR_INVALID_STATE;
     }
 
-    s_info_q = xQueueCreate(1, sizeof(mp3_info_t));
+    s_info_q = xQueueCreate(1, sizeof(playback_snapshot_t));
     ESP_RETURN_ON_FALSE(s_info_q, ESP_ERR_NO_MEM, TAG, "info queue");
 
     i2s_chan_config_t cc = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
@@ -200,9 +210,28 @@ bool mp3_player_is_buffering(void)
     return s_playing && s_buffering;
 }
 
+static uint32_t speaker_elapsed_ms(const playback_snapshot_t *snapshot, int64_t now_us)
+{
+    int64_t since_write = now_us - snapshot->queued_at_us;
+    if (since_write < 0) {
+        since_write = 0;
+    }
+    uint64_t remaining_us = since_write < snapshot->dma_tail_us ?
+                            snapshot->dma_tail_us - (uint64_t)since_write : 0;
+    uint64_t played_us = snapshot->queued_us > remaining_us ?
+                         snapshot->queued_us - remaining_us : 0;
+    return (uint32_t)(played_us / 1000);
+}
+
 bool mp3_player_get_info(mp3_info_t *out)
 {
-    return s_info_q && xQueuePeek(s_info_q, out, 0) == pdTRUE;
+    playback_snapshot_t snapshot;
+    if (!out || !s_info_q || xQueuePeek(s_info_q, &snapshot, 0) != pdTRUE) {
+        return false;
+    }
+    *out = snapshot.info;
+    out->elapsed_ms = speaker_elapsed_ms(&snapshot, esp_timer_get_time());
+    return true;
 }
 
 void mp3_player_reset_info(void)
@@ -213,7 +242,7 @@ void mp3_player_reset_info(void)
 }
 
 /* The I2S clock can only be reconfigured while the channel is disabled. */
-static esp_err_t set_rate(uint32_t hz)
+static esp_err_t prepare_rate(uint32_t hz)
 {
     if (hz == s_rate && s_i2s_on) {
         return ESP_OK;
@@ -227,9 +256,12 @@ static esp_err_t set_rate(uint32_t hz)
         ESP_RETURN_ON_ERROR(i2s_channel_reconfig_std_clock(s_tx, &clk), TAG, "reconfig clock");
         s_rate = hz;
     }
-    ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "enable");
-    s_i2s_on = true;
     return ESP_OK;
+}
+
+static uint32_t dma_tail_us(void)
+{
+    return (DMA_DESC_NUM * DMA_FRAME_NUM * 1000000ULL + s_rate - 1) / s_rate;
 }
 
 static int ramp_gain(int gain, int target, int step)
@@ -262,11 +294,23 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
 
     const size_t bytes = (size_t)frames * 4;
     size_t off = 0;
+    if (!s_i2s_on && !s_stop) {
+        /* Put audio in the first descriptor before starting the clocks. */
+        ESP_RETURN_ON_ERROR(i2s_channel_preload_data(s_tx, out, bytes, &off), TAG, "Preload audio");
+        ESP_RETURN_ON_ERROR(i2s_channel_enable(s_tx), TAG, "Enable audio output");
+        s_i2s_on = true;
+        if (off) {
+            s_last_pcm_write_us = esp_timer_get_time();
+        }
+    }
     while (off < bytes && !s_stop) {
         size_t written = 0;
         /* Blocks while the DMA ring is full: this paces the decoder to real time. */
         esp_err_t err = i2s_channel_write(s_tx, (uint8_t *)out + off, bytes - off, &written,
                                           I2S_WRITE_TIMEOUT_MS);
+        if (written) {
+            s_last_pcm_write_us = esp_timer_get_time();
+        }
         if (err != ESP_OK && err != ESP_ERR_TIMEOUT) {
             return err;
         }
@@ -443,7 +487,7 @@ static bool decode_loop(play_ctx_t *c)
     uint64_t elapsed_us = 0;
     uint32_t frame_count = 0;
     int64_t  t_sum = 0, t_max = 0;
-    mp3_info_t pub = {0};
+    playback_snapshot_t pub = {.info.playback_id = c->playback_id};
 
     skip_id3(c, in, &have);
 
@@ -509,7 +553,7 @@ static bool decode_loop(play_ctx_t *c)
         if (s_stop) {
             break;
         }
-        if (set_rate((uint32_t)fi.hz) != ESP_OK ||
+        if (prepare_rate((uint32_t)fi.hz) != ESP_OK ||
             write_pcm(pcm, samples, fi.channels) != ESP_OK) {
             ESP_LOGE(TAG, "I2S output error, stopping");
             break;
@@ -518,10 +562,13 @@ static bool decode_loop(play_ctx_t *c)
             break;
         }
         elapsed_us += (uint64_t)samples * 1000000ULL / (uint64_t)fi.hz;
-        pub.sample_rate  = (uint32_t)fi.hz;
-        pub.channels     = fi.channels;
-        pub.bitrate_kbps = fi.bitrate_kbps;
-        pub.elapsed_ms   = (uint32_t)(elapsed_us / 1000);
+        pub.info.sample_rate  = (uint32_t)fi.hz;
+        pub.info.channels     = fi.channels;
+        pub.info.bitrate_kbps = fi.bitrate_kbps;
+        pub.queued_us = elapsed_us;
+        pub.queued_at_us = s_last_pcm_write_us;
+        uint32_t tail_us = dma_tail_us();
+        pub.dma_tail_us = elapsed_us < tail_us ? (uint32_t)elapsed_us : tail_us;
         xQueueOverwrite(s_info_q, &pub);
 
         if (frame_count == 1) {
@@ -559,10 +606,9 @@ static void decoder_task(void *arg)
     xSemaphoreTake(c->reader_done, portMAX_DELAY);
 
     if (s_i2s_on) {
-        /* Allow the queued tail to play at EOF. An explicit skip cancels the wait. */
-        TickType_t start = xTaskGetTickCount();
-        uint32_t drain_ms = (DMA_DESC_NUM * DMA_FRAME_NUM * 1000 + s_rate - 1) / s_rate;
-        while (!s_stop && xTaskGetTickCount() - start < pdMS_TO_TICKS(drain_ms) + 1) {
+        /* Let the DMA ring release its old audio before handing off the track. */
+        int64_t drain_until = s_last_pcm_write_us + dma_tail_us();
+        while (esp_timer_get_time() < drain_until) {
             vTaskDelay(1);
         }
         esp_err_t err = i2s_channel_disable(s_tx);
@@ -663,6 +709,7 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     }
     c->fd = -1;
     c->usb_slot = usb_slot;
+    c->playback_id = ++s_next_playback_id;
     atomic_init(&c->eof, false);
     atomic_init(&c->read_error, false);
     atomic_init(&c->stop, false);

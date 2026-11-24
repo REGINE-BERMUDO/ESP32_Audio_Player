@@ -10,7 +10,8 @@ typedef struct {
     uint32_t sample_rate;   /* Hz */
     int      channels;
     int      bitrate_kbps;
-    uint32_t elapsed_ms;
+    uint32_t elapsed_ms;    /* Estimated position at the speaker. */
+    uint32_t playback_id;
 } mp3_info_t;
 
 typedef struct {

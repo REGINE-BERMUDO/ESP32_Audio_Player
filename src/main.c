@@ -19,7 +19,7 @@
 #define PLAYLIST_POLL_MS 40
 #define PLAYLIST_STACK_BYTES (12 * 1024)
 #define TRACK_SETTLE_MS 200
-#define USB_RESCAN_MS 1000
+#define USB_RESCAN_MS 500
 
 static const char *TAG = "Main";
 
@@ -78,6 +78,7 @@ static void run_playlist(void *arg)
             pending_play = true;
             navigating = false;
             source_changed = true;
+            player_ui_set_loading(true);
             player_ui_select_source(source, 0, 0);
             continue;
         }
@@ -90,6 +91,9 @@ static void run_playlist(void *arg)
                 }
             } else {
                 pending_play = !pending_play && !completed;
+                if (!pending_play) {
+                    player_ui_set_loading(false);
+                }
                 mp3_player_reset_info();
             }
             continue;
@@ -125,6 +129,7 @@ static void run_playlist(void *arg)
                 tracks = scanned;
                 selected = 0;
                 mp3_player_reset_info();
+                player_ui_set_loading(tracks && pending_play);
                 player_ui_select_source(source, tracks, selected);
                 completed = false;
             }
@@ -138,16 +143,18 @@ static void run_playlist(void *arg)
             selected = (selected + 1) % count;
             pending_play = true;
             mp3_player_reset_info();
+            player_ui_set_loading(true);
             player_ui_select_source(source, tracks, selected);
         }
         if (navigating) {
+            mp3_player_reset_info();
+            player_ui_set_loading(pending_play);
+            player_ui_select_source(source, tracks, selected);
             /* Let a burst of skips settle before opening another HTTPS stream. */
-            if (now - last_skip < pdMS_TO_TICKS(TRACK_SETTLE_MS)) {
+            if (pending_play && now - last_skip < pdMS_TO_TICKS(TRACK_SETTLE_MS)) {
                 continue;
             }
             navigating = false;
-            mp3_player_reset_info();
-            player_ui_select_source(source, tracks, selected);
         }
         bool ready = source != PLAYER_SOURCE_CLOUD || wifi_connection_is_ready();
         if (pending_play && ready) {
