@@ -67,7 +67,7 @@ for firmware logs if your board exposes it separately.
 ### Bluetooth In
 
 Upload both firmware profiles before adding any wires between the boards.
-The WROOM's Bluetooth firmware configures G27 and G25 as clock inputs.
+The WROOM's Bluetooth firmware configures G32 and G25 as clock inputs.
 
 ```powershell
 pio run -e esp32_bt_receiver -t upload --upload-port COM3
@@ -82,7 +82,7 @@ LRC and DIN on the S3 and its VIN on the WROOM's V5.
 
 | ESP32-S3 | ESP32-WROOM | Signal direction |
 | --- | --- | --- |
-| GPIO4, also connected to amplifier BCLK | G27 | Clock from S3 |
+| GPIO4, also connected to amplifier BCLK | G32 | Clock from S3 |
 | GPIO5, also connected to amplifier LRC | G25 | Frame clock from S3 |
 | GPIO17 | G26 | Audio data from WROOM |
 | GPIO18 | G13 | Receiver enable from S3 |

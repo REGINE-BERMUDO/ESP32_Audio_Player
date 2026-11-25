@@ -243,5 +243,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_a2d_sink_register_data_callback(on_pcm));
     ESP_ERROR_CHECK(xTaskCreate(output_task, "bt_audio", 4096, NULL, 5, NULL) == pdPASS ?
                     ESP_OK : ESP_ERR_NO_MEM);
+    ESP_LOGI(TAG, "Clock inputs: BCLK GPIO%d, WS GPIO%d",
+             BLUETOOTH_RECEIVER_BCLK, BLUETOOTH_RECEIVER_WS);
     ESP_LOGI(TAG, "Ready. Select Bluetooth In on the S3 to enable pairing.");
 }
