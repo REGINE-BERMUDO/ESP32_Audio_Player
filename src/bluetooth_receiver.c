@@ -18,8 +18,11 @@
 #include "nvs_flash.h"
 
 #define INPUT_FRAMES 256
-#define MAX_RATE_RATIO 3
 #define PCM_BUFFER_BYTES (32 * 1024)
+#define PCM_PREROLL_BYTES (4 * 1024)
+#define PCM_TARGET_BYTES (6 * 1024)
+#define MAX_RATE_TRIM_HZ 120
+#define MAX_OUTPUT_FRAMES ((INPUT_FRAMES * (BLUETOOTH_LINK_RATE + MAX_RATE_TRIM_HZ) + 15999) / 16000)
 
 typedef struct {
     bool connected;
@@ -37,6 +40,7 @@ static StreamBufferHandle_t s_pcm;
 static QueueHandle_t s_peer;
 static i2s_chan_handle_t s_tx;
 static atomic_bool s_enabled;
+static atomic_bool s_paired;
 static atomic_bool s_streaming;
 /* Packed so the audio task reads a rate and its matching channel count together. */
 static atomic_uint s_format = (44100u << 2) | 2u;
@@ -53,6 +57,7 @@ static void on_a2dp_event(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
     switch (event) {
     case ESP_A2D_CONNECTION_STATE_EVT: {
         bool connected = param->conn_stat.state == ESP_A2D_CONNECTION_STATE_CONNECTED;
+        s_paired = connected;
         bluetooth_peer_t peer = {.connected = connected};
         memcpy(peer.address, param->conn_stat.remote_bda, sizeof(peer.address));
         xQueueOverwrite(s_peer, &peer);
@@ -97,7 +102,7 @@ static void on_pcm(const uint8_t *data, uint32_t size)
 }
 
 static size_t resample(pcm_resampler_t *state, const int16_t *input, size_t frames,
-                       unsigned channels, uint32_t rate, int16_t *output)
+                       unsigned channels, uint32_t rate, uint32_t output_rate, int16_t *output)
 {
     size_t produced = 0;
     for (size_t i = 0; i < frames; ++i) {
@@ -108,14 +113,14 @@ static size_t resample(pcm_resampler_t *state, const int16_t *input, size_t fram
             state->previous[1] = right;
             state->have_previous = true;
         }
-        state->phase += BLUETOOTH_LINK_RATE;
+        state->phase += output_rate;
         while (state->phase >= rate) {
             state->phase -= rate;
-            uint32_t fraction = BLUETOOTH_LINK_RATE - state->phase;
+            uint32_t fraction = output_rate - state->phase;
             int32_t l = state->previous[0] + (int32_t)(((int64_t)left - state->previous[0]) *
-                        fraction / BLUETOOTH_LINK_RATE);
+                        fraction / output_rate);
             int32_t r = state->previous[1] + (int32_t)(((int64_t)right - state->previous[1]) *
-                        fraction / BLUETOOTH_LINK_RATE);
+                        fraction / output_rate);
             output[2 * produced] = (int16_t)l;
             output[2 * produced + 1] = (int16_t)r;
             ++produced;
@@ -147,10 +152,12 @@ static void output_task(void *arg)
 {
     (void)arg;
     static int16_t input[INPUT_FRAMES * 2];
-    static int16_t output[INPUT_FRAMES * 2 * MAX_RATE_RATIO];
+    static int16_t output[MAX_OUTPUT_FRAMES * 2];
     pcm_resampler_t state = {0};
     unsigned last_format = 0;
     bool running = false;
+    bool paired = false;
+    int rate_trim = 0;
     unsigned empty_reads = 0;
     bool reported_pcm = false;
     bool reported_output = false;
@@ -161,14 +168,19 @@ static void output_task(void *arg)
         if (enabled != s_enabled) {
             update_discovery(enabled);
         }
+        bool connected = enabled && s_paired;
+        if (connected != paired) {
+            gpio_set_level(BLUETOOTH_RECEIVER_PAIRED, connected);
+            paired = connected;
+        }
         if (!enabled || !s_streaming) {
             if (running) {
-                gpio_set_level(BLUETOOTH_RECEIVER_ACTIVE, 0);
                 i2s_channel_disable(s_tx);
                 running = false;
             }
             xStreamBufferReset(s_pcm);
             last_format = 0;
+            rate_trim = 0;
             empty_reads = 0;
             reported_pcm = false;
             reported_output = false;
@@ -180,12 +192,21 @@ static void output_task(void *arg)
         unsigned format = s_format;
         unsigned channels = format & 3u;
         size_t frame_bytes = channels * sizeof(int16_t);
+        size_t queued = xStreamBufferBytesAvailable(s_pcm);
+        if (!running && queued < PCM_PREROLL_BYTES) {
+            if (++empty_reads == 60 && !reported_pcm) {
+                ESP_LOGW(TAG, "Phone stream started but the PCM buffer did not fill");
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
         size_t bytes = xStreamBufferReceive(s_pcm, input, INPUT_FRAMES * frame_bytes,
                                             pdMS_TO_TICKS(30));
         if (!bytes) {
-            if (++empty_reads == 20 && !reported_pcm) {
-                ESP_LOGW(TAG, "Phone stream started but no decoded PCM arrived");
-            }
+            i2s_channel_disable(s_tx);
+            running = false;
+            last_format = 0;
+            rate_trim = 0;
             continue;
         }
         if (!reported_pcm) {
@@ -196,7 +217,15 @@ static void output_task(void *arg)
             state = (pcm_resampler_t){0};
             last_format = format;
         }
-        size_t frames = resample(&state, input, bytes / frame_bytes, channels, format >> 2, output);
+        /* Keep the buffer near its target as the phone and ESP32 clocks drift. */
+        int target_trim = ((int)PCM_TARGET_BYTES - (int)queued) / 24;
+        if (target_trim > MAX_RATE_TRIM_HZ) target_trim = MAX_RATE_TRIM_HZ;
+        if (target_trim < -MAX_RATE_TRIM_HZ) target_trim = -MAX_RATE_TRIM_HZ;
+        if (rate_trim < target_trim) ++rate_trim;
+        if (rate_trim > target_trim) --rate_trim;
+        uint32_t output_rate = (uint32_t)((int)BLUETOOTH_LINK_RATE + rate_trim);
+        size_t frames = resample(&state, input, bytes / frame_bytes, channels, format >> 2,
+                                 output_rate, output);
         if (!running) {
             esp_err_t err = i2s_channel_enable(s_tx);
             if (err != ESP_OK) {
@@ -212,7 +241,6 @@ static void output_task(void *arg)
         size_t written = 0;
         esp_err_t err = i2s_channel_write(s_tx, output, frames * sizeof(int16_t) * 2, &written, 50);
         bool active = err == ESP_OK && written > 0;
-        gpio_set_level(BLUETOOTH_RECEIVER_ACTIVE, active);
         if (active && !reported_output) {
             ESP_LOGI(TAG, "Sent phone audio over I2S to the S3");
             reported_output = true;
@@ -232,13 +260,13 @@ void app_main(void)
         .mode = GPIO_MODE_INPUT,
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
     };
-    const gpio_config_t active = {
-        .pin_bit_mask = UINT64_C(1) << BLUETOOTH_RECEIVER_ACTIVE,
+    const gpio_config_t paired = {
+        .pin_bit_mask = UINT64_C(1) << BLUETOOTH_RECEIVER_PAIRED,
         .mode = GPIO_MODE_OUTPUT,
     };
     ESP_ERROR_CHECK(gpio_config(&gate));
-    ESP_ERROR_CHECK(gpio_config(&active));
-    ESP_ERROR_CHECK(gpio_set_level(BLUETOOTH_RECEIVER_ACTIVE, 0));
+    ESP_ERROR_CHECK(gpio_config(&paired));
+    ESP_ERROR_CHECK(gpio_set_level(BLUETOOTH_RECEIVER_PAIRED, 0));
     s_pcm = xStreamBufferCreate(PCM_BUFFER_BYTES, 512);
     s_peer = xQueueCreate(1, sizeof(bluetooth_peer_t));
     ESP_ERROR_CHECK(s_pcm && s_peer ? ESP_OK : ESP_ERR_NO_MEM);

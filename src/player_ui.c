@@ -246,8 +246,10 @@ static void update_now_playing(lv_timer_t *timer)
             status = "LOADING";
         } else if (!playing) {
             status = "BT ERROR";
+        } else if (mp3_player_bluetooth_active()) {
+            status = "PLAYING";
         } else {
-            status = mp3_player_bluetooth_active() ? "PLAYING" : "PAIR PHONE";
+            status = mp3_player_bluetooth_paired() ? "PAIRED" : "PAIR PHONE";
         }
     } else if (!tracks) {
         status = opening ? "LOADING" : source == PLAYER_SOURCE_USB ? usb_status_text() : "NO TRACKS";

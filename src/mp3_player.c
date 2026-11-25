@@ -33,13 +33,16 @@ static const char *TAG = "mp3_player";
 
 /* ---------------------------- tunables ---------------------------- */
 #define FILE_READ_AHEAD_BYTES (64 * 1024)
-#define HTTP_READ_AHEAD_BYTES (24 * 1024)  /* Leave internal RAM for Wi-Fi and TLS. */
+#define HTTP_READ_AHEAD_BYTES (24 * 1024)
+#define HTTP_EXTRA_READ_AHEAD_BYTES (48 * 1024)
+#define HTTP_HEAP_RESERVE_BYTES (80 * 1024)
+#define HTTP_REFILL_BYTES (16 * 1024)
 #define READ_CHUNK_BYTES     4096
 #define HTTP_READ_CHUNK_BYTES 1024
 #define HTTP_TIMEOUT_MS      5000
 #define HTTP_READ_TIMEOUT_MS 300
 #define HTTP_STALL_MS        4000
-#define HTTP_RECONNECT_MS    12000
+#define HTTP_RECONNECT_MS    20000
 #define HTTP_RESUME_TIMEOUT_MS 2500
 #define HTTP_RETRY_DELAY_MS  250
 #define MP3_IN_BYTES         8192          /* decoder input window */
@@ -172,14 +175,14 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
             .pin_bit_mask = UINT64_C(1) << BLUETOOTH_S3_ENABLE,
             .mode = GPIO_MODE_OUTPUT,
         };
-        const gpio_config_t active = {
-            .pin_bit_mask = UINT64_C(1) << BLUETOOTH_S3_ACTIVE,
+        const gpio_config_t paired = {
+            .pin_bit_mask = UINT64_C(1) << BLUETOOTH_S3_PAIRED,
             .mode = GPIO_MODE_INPUT,
             .pull_down_en = GPIO_PULLDOWN_ENABLE,
         };
         err = gpio_config(&enable);
         if (err == ESP_OK) {
-            err = gpio_config(&active);
+            err = gpio_config(&paired);
         }
         if (err == ESP_OK) {
             err = gpio_set_level(BLUETOOTH_S3_ENABLE, 0);
@@ -409,19 +412,23 @@ static bool resume_https(play_ctx_t *c)
     strcpy(etag, c->http_etag);
     esp_http_client_cleanup(c->http);
     c->http = NULL;
-    s_buffering = true;
-
     TickType_t start = xTaskGetTickCount();
-    while (!wifi_connection_is_ready() && !s_stop && !c->stop) {
-        if (xTaskGetTickCount() - start >= pdMS_TO_TICKS(HTTP_RECONNECT_MS)) {
-            return false;
+    while (!s_stop && !c->stop &&
+           xTaskGetTickCount() - start < pdMS_TO_TICKS(HTTP_RECONNECT_MS)) {
+        if (wifi_connection_is_ready()) {
+            if (open_https(c, c->url, (uint32_t)c->http_next_byte, etag, true) == ESP_OK) {
+                return true;
+            }
+            if (c->http) {
+                esp_http_client_cleanup(c->http);
+                c->http = NULL;
+            }
+            vTaskDelay(pdMS_TO_TICKS(HTTP_RETRY_DELAY_MS));
+        } else {
+            vTaskDelay(pdMS_TO_TICKS(100));
         }
-        vTaskDelay(pdMS_TO_TICKS(100));
     }
-    if (s_stop || c->stop) {
-        return false;
-    }
-    return open_https(c, c->url, (uint32_t)c->http_next_byte, etag, true) == ESP_OK;
+    return false;
 }
 
 static int read_source(play_ctx_t *c, int chunk_bytes)
@@ -457,7 +464,6 @@ static void reader_task(void *arg)
                 /* Space was checked above and only we add data, so this never blocks. */
                 xStreamBufferSend(c->sb, c->chunk, (size_t)n, 0);
                 c->http_next_byte += (unsigned)n;
-                s_buffering = false;
                 stalled_at_us = 0;
                 resumed_without_data = false;
                 continue;
@@ -465,9 +471,6 @@ static void reader_task(void *arg)
             if (n == -ESP_ERR_HTTP_EAGAIN && wifi_connection_is_ready()) {
                 int64_t now_us = esp_timer_get_time();
                 stalled_at_us = stalled_at_us ? stalled_at_us : now_us;
-                if (xStreamBufferIsEmpty(c->sb)) {
-                    s_buffering = true;
-                }
                 if (now_us - stalled_at_us < HTTP_STALL_MS * 1000LL) {
                     continue;
                 }
@@ -487,7 +490,6 @@ static void reader_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
-    s_buffering = false;
     xSemaphoreGive(c->reader_done);
     vTaskDelete(NULL);
 }
@@ -508,8 +510,19 @@ static size_t stream_read_fully(play_ctx_t *c, uint8_t *dst, size_t len)
     while (got < len && !s_stop) {
         size_t n = xStreamBufferReceive(c->sb, dst + got, len - got, pdMS_TO_TICKS(50));
         got += n;
-        if (n == 0 && drained(c)) {
-            break;
+        if (n == 0) {
+            if (drained(c)) {
+                break;
+            }
+            if (c->url && s_i2s_on && !s_paused && !s_stop) {
+                /* Wait for enough audio to avoid playing a burst after each slow packet. */
+                s_buffering = true;
+                while (!c->eof && !s_stop && !s_paused &&
+                       xStreamBufferBytesAvailable(c->sb) < HTTP_REFILL_BYTES) {
+                    vTaskDelay(pdMS_TO_TICKS(20));
+                }
+                s_buffering = false;
+            }
         }
     }
     return got;
@@ -745,31 +758,37 @@ static void bluetooth_audio_task(void *arg)
             err = ESP_OK;
         }
         int64_t now_us = esp_timer_get_time();
-        bool peer_active = gpio_get_level(BLUETOOTH_S3_ACTIVE) != 0;
-        if (peer_active && !peer_active_since_us) {
+        bool paired = mp3_player_bluetooth_paired();
+        if (paired && !peer_active_since_us) {
             peer_active_since_us = now_us;
-        } else if (!peer_active) {
+        } else if (!paired) {
             peer_active_since_us = 0;
         }
         size_t frames = bytes / (2 * sizeof(int16_t));
         if (err == ESP_OK && bluetooth_pcm_has_signal(pcm, frames)) {
             last_signal_us = now_us;
             if (!reported_signal) {
-                ESP_LOGI(TAG, "Received Bluetooth PCM on GPIO%d (status GPIO%d %s)",
-                         BLUETOOTH_S3_DIN, BLUETOOTH_S3_ACTIVE, peer_active ? "high" : "low");
+                ESP_LOGI(TAG, "Received Bluetooth PCM on GPIO%d (pairing GPIO%d %s)",
+                         BLUETOOTH_S3_DIN, BLUETOOTH_S3_PAIRED, paired ? "high" : "low");
                 reported_signal = true;
             }
         } else if (!reported_signal && !reported_missing_pcm && peer_active_since_us &&
                    now_us - peer_active_since_us > 600000) {
-            ESP_LOGW(TAG, "WROOM reports active, but no audio detected on GPIO%d", BLUETOOTH_S3_DIN);
+            ESP_LOGI(TAG, "Phone paired, waiting for PCM on GPIO%d", BLUETOOTH_S3_DIN);
             reported_missing_pcm = true;
         }
         /* Hold the indicator through short quiet passages. */
         bool has_audio = last_signal_us && now_us - last_signal_us < 350000;
-        s_bluetooth_has_audio = peer_active || has_audio;
+        s_bluetooth_has_audio = has_audio;
         if (err == ESP_OK && bytes && !s_stop) {
-            if (!peer_active && !has_audio) {
+            if (!has_audio) {
                 memset(pcm, 0, bytes);
+            } else {
+                /* The wired speaker is mono. Mix with headroom before applying volume. */
+                for (size_t i = 0; i < frames; ++i) {
+                    int mono = ((int)pcm[2 * i] + pcm[2 * i + 1]) * 3 / 8;
+                    pcm[2 * i] = pcm[2 * i + 1] = (int16_t)mono;
+                }
             }
             err = write_pcm(pcm, (int)frames, 2);
         }
@@ -815,6 +834,15 @@ bool mp3_player_bluetooth_active(void)
 {
 #if CONFIG_IDF_TARGET_ESP32S3
     return s_bluetooth_has_audio;
+#else
+    return false;
+#endif
+}
+
+bool mp3_player_bluetooth_paired(void)
+{
+#if CONFIG_IDF_TARGET_ESP32S3
+    return gpio_get_level(BLUETOOTH_S3_PAIRED) != 0;
 #else
     return false;
 #endif
@@ -935,8 +963,13 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     c->chunk       = use_https ? malloc(HTTP_READ_CHUNK_BYTES)
                                : usb_slot ? malloc(USB_LIBRARY_BLOCK_SIZE)
                                           : heap_caps_malloc(READ_CHUNK_BYTES, MALLOC_CAP_DMA);
-    c->sb          = xStreamBufferCreate(use_https ? HTTP_READ_AHEAD_BYTES
-                                                  : FILE_READ_AHEAD_BYTES, 1);
+    if (use_https && heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >=
+                    HTTP_EXTRA_READ_AHEAD_BYTES + HTTP_HEAP_RESERVE_BYTES) {
+        c->sb = xStreamBufferCreate(HTTP_EXTRA_READ_AHEAD_BYTES, 1);
+    }
+    if (!c->sb) {
+        c->sb = xStreamBufferCreate(use_https ? HTTP_READ_AHEAD_BYTES : FILE_READ_AHEAD_BYTES, 1);
+    }
     c->reader_done = xSemaphoreCreateBinary();
     if (!c->chunk || !c->sb || !c->reader_done) {
         ctx_free(c);

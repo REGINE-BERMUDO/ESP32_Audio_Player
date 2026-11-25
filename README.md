@@ -86,7 +86,7 @@ LRC and DIN on the S3 and its VIN on the WROOM's V5.
 | GPIO15 | G25 | Bluetooth frame clock from S3 |
 | GPIO17 | G26 | Audio data from WROOM |
 | GPIO18 | G13 | Receiver enable from S3 |
-| GPIO16 | G14 | Audio active from WROOM |
+| GPIO16 | G14 | Phone paired signal from WROOM |
 | GND | GND | Shared ground |
 
 Keep the Bluetooth clock jumpers on GPIO7 and GPIO15. The amplifier gets its
@@ -94,6 +94,8 @@ own clocks from GPIO4 and GPIO5.
 
 Power both boards over USB. Select **BT IN** on the OLED, pair your phone
 with **Pocket Player** in Bluetooth settings, and play a song from the phone.
+The OLED shows **PAIRED** while the phone is connected and **PLAYING** when
+the S3 detects incoming audio.
 The phone controls what plays. Use the player's volume buttons in **V** mode.
 
 ### Track slots

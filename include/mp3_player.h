@@ -29,6 +29,7 @@ esp_err_t mp3_player_start_usb(unsigned slot);
 /* Route Bluetooth PCM from the WROOM through the same I2S speaker output. */
 esp_err_t mp3_player_start_bluetooth(void);
 bool mp3_player_bluetooth_active(void);
+bool mp3_player_bluetooth_paired(void);
 
 /* Open an HTTPS MP3 stream, then decode it in the existing playback tasks. */
 esp_err_t mp3_player_start_url(const char *url);
