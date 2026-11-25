@@ -124,11 +124,7 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
     cc.dma_desc_num  = DMA_DESC_NUM;
     cc.dma_frame_num = DMA_FRAME_NUM;
     cc.auto_clear_after_cb = true; /* Output silence when the queued PCM runs out. */
-#if CONFIG_IDF_TARGET_ESP32S3
-    esp_err_t err = i2s_new_channel(&cc, &s_tx, &s_bluetooth_rx);
-#else
     esp_err_t err = i2s_new_channel(&cc, &s_tx, NULL);
-#endif
     if (err != ESP_OK) {
         goto cleanup;
     }
@@ -144,13 +140,31 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
             .din  = I2S_GPIO_UNUSED,
         },
     };
-#if CONFIG_IDF_TARGET_ESP32S3
-    std.gpio_cfg.din = BLUETOOTH_S3_DIN;
-#endif
     err = i2s_channel_init_std_mode(s_tx, &std);
+    if (err != ESP_OK) {
+        i2s_del_channel(s_tx);
+        s_tx = NULL;
+        goto cleanup;
+    }
 #if CONFIG_IDF_TARGET_ESP32S3
+    /* Each master uses the S3's reference clock and has its own GPIOs. */
+    cc.id = I2S_NUM_1;
+    cc.auto_clear_after_cb = false;
+    err = i2s_new_channel(&cc, NULL, &s_bluetooth_rx);
     if (err == ESP_OK) {
-        err = i2s_channel_init_std_mode(s_bluetooth_rx, &std);
+        const i2s_std_config_t link = {
+            .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(BLUETOOTH_LINK_RATE),
+            .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
+                                                            I2S_SLOT_MODE_STEREO),
+            .gpio_cfg = {
+                .mclk = I2S_GPIO_UNUSED,
+                .bclk = BLUETOOTH_S3_BCLK,
+                .ws = BLUETOOTH_S3_WS,
+                .dout = I2S_GPIO_UNUSED,
+                .din = BLUETOOTH_S3_DIN,
+            },
+        };
+        err = i2s_channel_init_std_mode(s_bluetooth_rx, &link);
     }
     if (err == ESP_OK) {
         const gpio_config_t enable = {
@@ -173,16 +187,14 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
             err = gpio_pulldown_en(BLUETOOTH_S3_DIN);
         }
     }
-#endif
     if (err != ESP_OK) {
-#if CONFIG_IDF_TARGET_ESP32S3
-        i2s_del_channel(s_bluetooth_rx);
-        s_bluetooth_rx = NULL;
-#endif
-        i2s_del_channel(s_tx);
-        s_tx = NULL;
-        goto cleanup;
+        if (s_bluetooth_rx) {
+            i2s_del_channel(s_bluetooth_rx);
+            s_bluetooth_rx = NULL;
+        }
+        ESP_LOGW(TAG, "Bluetooth input unavailable: %s", esp_err_to_name(err));
     }
+#endif
 
     s_rate   = 44100;
     s_i2s_on = false;      /* enabled lazily by set_rate() */
@@ -685,13 +697,9 @@ static void bluetooth_audio_task(void *arg)
     int16_t pcm[DMA_FRAME_NUM * 4] = {0};
     bool receiving = false;
     s_pcm_gain = 0;
-    const i2s_std_clk_config_t clock = I2S_STD_CLK_DEFAULT_CONFIG(BLUETOOTH_LINK_RATE);
     esp_err_t err = prepare_rate(BLUETOOTH_LINK_RATE);
-    if (err == ESP_OK) {
-        err = i2s_channel_reconfig_std_clock(s_bluetooth_rx, &clock);
-    }
     if (err == ESP_OK && !s_stop) {
-        /* Start the shared clocks and give TX two buffers of headroom. */
+        /* Give the amplifier two buffers of headroom before the link starts. */
         err = write_pcm(pcm, DMA_FRAME_NUM * 2, 2);
     }
     if (err == ESP_OK && !s_stop) {
@@ -700,7 +708,8 @@ static void bluetooth_audio_task(void *arg)
     }
     if (receiving) {
         gpio_set_level(BLUETOOTH_S3_ENABLE, 1);
-        ESP_LOGI(TAG, "Bluetooth In ready for phone audio");
+        ESP_LOGI(TAG, "Bluetooth In ready for phone audio (BCLK GPIO%d, WS GPIO%d)",
+                 BLUETOOTH_S3_BCLK, BLUETOOTH_S3_WS);
     }
     while (err == ESP_OK && receiving && !s_stop) {
         size_t bytes = 0;

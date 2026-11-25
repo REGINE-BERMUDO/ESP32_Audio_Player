@@ -3,8 +3,10 @@
 
 #include "driver/gpio.h"
 
-/* The S3 drives both I2S clocks, so the two boards stay on one sample clock. */
+/* The S3 clocks the Bluetooth link on an I2S peripheral separate from the amp. */
 #define BLUETOOTH_LINK_RATE 48000
+#define BLUETOOTH_S3_BCLK GPIO_NUM_7
+#define BLUETOOTH_S3_WS GPIO_NUM_15
 #define BLUETOOTH_S3_DIN GPIO_NUM_17
 #define BLUETOOTH_S3_ENABLE GPIO_NUM_18
 #define BLUETOOTH_S3_ACTIVE GPIO_NUM_16

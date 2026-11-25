@@ -82,12 +82,15 @@ LRC and DIN on the S3 and its VIN on the WROOM's V5.
 
 | ESP32-S3 | ESP32-WROOM | Signal direction |
 | --- | --- | --- |
-| GPIO4, also connected to amplifier BCLK | G32 | Clock from S3 |
-| GPIO5, also connected to amplifier LRC | G25 | Frame clock from S3 |
+| GPIO7 | G32 | Bluetooth bit clock from S3 |
+| GPIO15 | G25 | Bluetooth frame clock from S3 |
 | GPIO17 | G26 | Audio data from WROOM |
 | GPIO18 | G13 | Receiver enable from S3 |
 | GPIO16 | G14 | Audio active from WROOM |
 | GND | GND | Shared ground |
+
+Keep the Bluetooth clock jumpers on GPIO7 and GPIO15. The amplifier gets its
+own clocks from GPIO4 and GPIO5.
 
 Power both boards over USB. Select **BT IN** on the OLED, pair your phone
 with **Pocket Player** in Bluetooth settings, and play a song from the phone.
