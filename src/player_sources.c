@@ -53,7 +53,7 @@ uint32_t player_source_scan(player_source_t source)
         return cloud_library_scan();
     }
     if (source == PLAYER_SOURCE_USB) {
-        return usb_library_scan();
+        return usb_library_cached_tracks();
     }
     uint32_t tracks = 0;
     if (s_flash_mounted) {

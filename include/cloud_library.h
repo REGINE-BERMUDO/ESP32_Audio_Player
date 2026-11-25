@@ -8,7 +8,7 @@
 #define CLOUD_URL_BYTES 840
 
 uint32_t cloud_library_scan(void);
-uint32_t cloud_library_refresh(void);
+bool cloud_library_request_refresh(void);
 void cloud_library_copy_title(size_t index, char *title, size_t size);
 bool cloud_library_copy_url(size_t index, char url[CLOUD_URL_BYTES]);
 

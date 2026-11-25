@@ -18,9 +18,9 @@
 #endif
 
 #define STARTUP_VOLUME 20
-#define PLAYLIST_POLL_MS 40
-#define PLAYLIST_STACK_BYTES (12 * 1024)
-#define TRACK_SETTLE_MS 200
+#define PLAYLIST_POLL_MS 20
+#define PLAYLIST_STACK_BYTES (6 * 1024)
+#define CLOUD_TRACK_SETTLE_MS 100
 #define USB_RESCAN_MS 500
 #define CLOUD_RESCAN_MS 120000
 
@@ -129,6 +129,8 @@ static void run_playlist(void *arg)
             pending_play = pending_play || completed;
             selected = action == PLAYER_TRACK_NEXT ?
                        (selected + 1) % count : (selected + count - 1) % count;
+            player_ui_set_loading(true);
+            player_ui_select_source(source, tracks, selected);
             navigating = true;
             last_skip = xTaskGetTickCount();
             continue;
@@ -141,16 +143,16 @@ static void run_playlist(void *arg)
         bool cloud_due = source == PLAYER_SOURCE_CLOUD && wifi_connection_is_ready() &&
                          (!checked_cloud || now - last_cloud_check >= pdMS_TO_TICKS(CLOUD_RESCAN_MS));
         bool usb_due = source == PLAYER_SOURCE_USB && now - last_scan >= pdMS_TO_TICKS(USB_RESCAN_MS);
-        if (source_changed || usb_due || cloud_due) {
+        if (cloud_due && cloud_library_request_refresh()) {
+            checked_cloud = true;
+            last_cloud_check = now;
+        }
+        if (source == PLAYER_SOURCE_USB && (source_changed || usb_due) && !usb_library_scan_pending()) {
             last_scan = now;
-            uint32_t scanned;
-            if (cloud_due) {
-                checked_cloud = true;
-                last_cloud_check = now;
-                scanned = cloud_library_refresh();
-            } else {
-                scanned = player_source_scan(source);
-            }
+            usb_library_request_scan();
+        }
+        if (source_changed || source == PLAYER_SOURCE_CLOUD || source == PLAYER_SOURCE_USB) {
+            uint32_t scanned = player_source_scan(source);
             if (source_changed || tracks != scanned) {
                 size_t index = player_source_track_index(tracks, selected);
                 tracks = scanned;
@@ -197,13 +199,14 @@ static void run_playlist(void *arg)
             mp3_player_reset_info();
             player_ui_set_loading(pending_play);
             player_ui_select_source(source, tracks, selected);
-            /* Let a burst of skips settle before opening another HTTPS stream. */
-            if (pending_play && now - last_skip < pdMS_TO_TICKS(TRACK_SETTLE_MS)) {
+            if (source == PLAYER_SOURCE_CLOUD && pending_play &&
+                now - last_skip < pdMS_TO_TICKS(CLOUD_TRACK_SETTLE_MS)) {
                 continue;
             }
             navigating = false;
         }
-        bool ready = source != PLAYER_SOURCE_CLOUD || wifi_connection_is_ready();
+        bool ready = (source != PLAYER_SOURCE_CLOUD || wifi_connection_is_ready()) &&
+                     (source != PLAYER_SOURCE_USB || !usb_library_scan_pending());
         if (pending_play && ready) {
             esp_err_t err = play_track(source, player_source_track_index(tracks, selected));
             pending_play = err != ESP_OK && source == PLAYER_SOURCE_CLOUD &&
@@ -242,7 +245,6 @@ void app_main(void)
         ESP_LOGW(TAG, "OLED unavailable: %s", esp_err_to_name(err));
     }
 
-    /* HTTPS startup needs more stack than ESP-IDF gives app_main(). */
     static playlist_start_t start;
     start = (playlist_start_t){.controls_available = controls_available, .tracks = tracks};
     if (xTaskCreate(run_playlist, "playlist", PLAYLIST_STACK_BYTES, &start, 1, NULL) != pdPASS) {

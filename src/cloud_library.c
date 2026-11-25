@@ -1,5 +1,6 @@
 #include "cloud_library.h"
 
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -9,6 +10,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #define CLOUD_TREE_URL "https://api.github.com/repos/xavieryyyyyy/pocket-player-demo/git/trees/main"
 #define CLOUD_RAW_BASE "https://raw.githubusercontent.com/xavieryyyyyy/pocket-player-demo/main/"
@@ -21,6 +23,7 @@ typedef char filename_t[CLOUD_NAME_BYTES];
 static filename_t s_files[CLOUD_EXTRA_TRACKS];
 static uint32_t s_tracks;
 static bool s_have_catalog;
+static atomic_bool s_refreshing;
 static portMUX_TYPE s_catalog_lock = portMUX_INITIALIZER_UNLOCKED;
 
 static bool filename_url(char url[CLOUD_URL_BYTES], const char *base, const char *name)
@@ -110,19 +113,22 @@ static bool apply_catalog(const char *body)
     }
     portENTER_CRITICAL(&s_catalog_lock);
     memcpy(s_files, next, sizeof(next));
-    portEXIT_CRITICAL(&s_catalog_lock);
     s_tracks = tracks;
     s_have_catalog = true;
+    portEXIT_CRITICAL(&s_catalog_lock);
     cJSON_Delete(root);
     return true;
 }
 
 uint32_t cloud_library_scan(void)
 {
-    if (s_have_catalog) {
-        return s_tracks;
+    portENTER_CRITICAL(&s_catalog_lock);
+    bool have_catalog = s_have_catalog;
+    uint32_t tracks = s_tracks;
+    portEXIT_CRITICAL(&s_catalog_lock);
+    if (have_catalog) {
+        return tracks;
     }
-    uint32_t tracks = 0;
     for (size_t index = 0; index < player_playlist_count(); ++index) {
         if (player_playlist_track(index)->url) {
             tracks |= UINT32_C(1) << index;
@@ -131,8 +137,9 @@ uint32_t cloud_library_scan(void)
     return tracks;
 }
 
-uint32_t cloud_library_refresh(void)
+static void refresh_task(void *arg)
 {
+    (void)arg;
     char *body = malloc(CLOUD_RESPONSE_BYTES);
     const esp_http_client_config_t config = {
         .url = CLOUD_TREE_URL,
@@ -163,7 +170,20 @@ uint32_t cloud_library_refresh(void)
     } else {
         ESP_LOGW("CloudLibrary", "Catalog unavailable, retaining current tracks");
     }
-    return tracks;
+    s_refreshing = false;
+    vTaskDelete(NULL);
+}
+
+bool cloud_library_request_refresh(void)
+{
+    if (atomic_exchange(&s_refreshing, true)) {
+        return true;
+    }
+    if (xTaskCreate(refresh_task, "cloud_catalog", 8192, NULL, 1, NULL) != pdPASS) {
+        s_refreshing = false;
+        return false;
+    }
+    return true;
 }
 
 void cloud_library_copy_title(size_t index, char *title, size_t size)
@@ -189,7 +209,9 @@ bool cloud_library_copy_url(size_t index, char url[CLOUD_URL_BYTES])
     if (index < PLAYER_NUMBERED_TRACKS || index >= PLAYER_TRACK_LIMIT) {
         return false;
     }
-    /* Only the playlist task refreshes and opens cloud tracks. */
-    const char *name = s_files[index - PLAYER_NUMBERED_TRACKS];
+    char name[CLOUD_NAME_BYTES];
+    portENTER_CRITICAL(&s_catalog_lock);
+    memcpy(name, s_files[index - PLAYER_NUMBERED_TRACKS], sizeof(name));
+    portEXIT_CRITICAL(&s_catalog_lock);
     return *name && filename_url(url, CLOUD_RAW_BASE, name);
 }

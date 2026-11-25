@@ -1,6 +1,7 @@
 #ifndef USB_LIBRARY_H
 #define USB_LIBRARY_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdint.h>
@@ -19,7 +20,8 @@ typedef enum {
 
 esp_err_t usb_library_init(void);
 usb_library_status_t usb_library_status(void);
-uint32_t usb_library_scan(void);
+bool usb_library_request_scan(void);
+bool usb_library_scan_pending(void);
 void usb_library_refresh_active(const atomic_bool *stop);
 uint32_t usb_library_cached_tracks(void);
 uint32_t usb_library_duration_ms(size_t index);

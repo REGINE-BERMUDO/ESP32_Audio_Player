@@ -31,6 +31,7 @@ _Static_assert(sizeof(usb_request_t) == 16 && sizeof(usb_reply_t) == 12, "USB pa
 static uint32_t s_sequence;
 static atomic_int s_status = USB_LIBRARY_UNAVAILABLE;
 static atomic_uint s_tracks;
+static atomic_bool s_scanning;
 static uint32_t s_live_catalog_opcode;
 enum { USB_EXCHANGE_FAILED = -1, USB_REQUEST_REJECTED = -2 };
 static char s_titles[PLAYER_TRACK_LIMIT - PLAYER_NUMBERED_TRACKS][PLAYER_TITLE_BYTES];
@@ -170,8 +171,9 @@ uint32_t usb_library_cached_tracks(void)
     return s_tracks;
 }
 
-uint32_t usb_library_scan(void)
+static void scan_task(void *arg)
 {
+    (void)arg;
     uint8_t catalog[USB_CATALOG_FULL_SIZE];
     int count = exchange(0, 3, catalog, sizeof(catalog), NULL);
     if (count == USB_REQUEST_REJECTED) {
@@ -182,14 +184,33 @@ uint32_t usb_library_scan(void)
         s_live_catalog_opcode = count == (int)USB_CATALOG_FULL_SIZE ? 4 : 2;
         publish_catalog(catalog, count);
     } else if (count == USB_REQUEST_REJECTED && exchange(0, 0, catalog, 1, NULL) == 1) {
-        publish_catalog(catalog, 1, NULL);
+        publish_catalog(catalog, 1);
     } else {
         s_tracks = 0;
-        return 0;
+        goto done;
     }
     uint32_t tracks = s_tracks;
     s_status = tracks ? USB_LIBRARY_READY : USB_LIBRARY_EMPTY;
-    return tracks;
+done:
+    s_scanning = false;
+    vTaskDelete(NULL);
+}
+
+bool usb_library_request_scan(void)
+{
+    if (atomic_exchange(&s_scanning, true)) {
+        return true;
+    }
+    if (xTaskCreate(scan_task, "usb_catalog", 3072, NULL, 2, NULL) != pdPASS) {
+        s_scanning = false;
+        return false;
+    }
+    return true;
+}
+
+bool usb_library_scan_pending(void)
+{
+    return s_scanning;
 }
 
 void usb_library_refresh_active(const atomic_bool *stop)
@@ -249,7 +270,8 @@ int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer, const atom
 #else
 esp_err_t usb_library_init(void) { return ESP_ERR_NOT_SUPPORTED; }
 usb_library_status_t usb_library_status(void) { return USB_LIBRARY_UNAVAILABLE; }
-uint32_t usb_library_scan(void) { return 0; }
+bool usb_library_request_scan(void) { return false; }
+bool usb_library_scan_pending(void) { return false; }
 void usb_library_refresh_active(const atomic_bool *stop) { (void)stop; }
 uint32_t usb_library_cached_tracks(void) { return 0; }
 uint32_t usb_library_duration_ms(size_t index) { (void)index; return 0; }
