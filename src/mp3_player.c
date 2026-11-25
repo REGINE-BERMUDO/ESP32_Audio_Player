@@ -32,10 +32,11 @@
 static const char *TAG = "mp3_player";
 
 /* ---------------------------- tunables ---------------------------- */
-#define FILE_READ_AHEAD_BYTES (64 * 1024)
+#define FLASH_READ_AHEAD_BYTES (24 * 1024)
+#define USB_READ_AHEAD_BYTES (64 * 1024)
 #define HTTP_READ_AHEAD_BYTES (24 * 1024)
 #define HTTP_EXTRA_READ_AHEAD_BYTES (48 * 1024)
-#define HTTP_HEAP_RESERVE_BYTES (80 * 1024)
+#define HTTP_HEAP_RESERVE_BYTES (112 * 1024)
 #define HTTP_REFILL_BYTES (16 * 1024)
 #define USB_REFILL_BYTES (3 * USB_LIBRARY_BLOCK_SIZE)
 #define USB_RECONNECT_MS 5000
@@ -56,6 +57,7 @@ static const char *TAG = "mp3_player";
 #define DECODER_PRIO         6
 #define DECODER_CORE         1
 #define READER_STACK_BYTES   4096
+#define HTTP_READER_STACK_BYTES 6144
 #define READER_PRIO          5
 #define READER_CORE          0
 
@@ -76,6 +78,8 @@ typedef struct {
     uint32_t             playback_id;
     esp_http_client_handle_t http;
     char                 *url;
+    char                 *initial_etag;
+    uint32_t             initial_offset;
     char                 http_etag[80];
     int64_t              http_range_start;
     uint64_t             http_next_byte;
@@ -85,6 +89,7 @@ typedef struct {
     atomic_bool          eof;         /* reader will produce no more bytes */
     atomic_bool          read_error;
     atomic_bool          stop;        /* decoder tells the reader to quit */
+    atomic_uint          owners;      /* decoder and reader may leave independently */
 } play_ctx_t;
 
 typedef struct {
@@ -110,6 +115,7 @@ static atomic_bool       s_playing;
 static atomic_bool       s_completed;
 static atomic_bool       s_paused;
 static atomic_bool       s_buffering;
+static atomic_bool       s_https_reader_busy;
 /* Keep the volume and mute flag in one word for the audio and OLED tasks. */
 #define VOLUME_MUTED_BIT (1u << 7)
 static atomic_uint       s_volume_state = 80;
@@ -372,6 +378,24 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
 
 static esp_err_t open_https(play_ctx_t *c, const char *url, uint32_t offset,
                             const char *etag, bool resume);
+static void ctx_release(play_ctx_t *c);
+
+static esp_err_t open_initial_stream(play_ctx_t *c)
+{
+    esp_err_t err = open_https(c, c->url, c->initial_offset, c->initial_etag, false);
+    if (err != ESP_ERR_HTTP_CONNECT || c->stop) {
+        return err;
+    }
+
+    esp_http_client_cleanup(c->http);
+    c->http = NULL;
+    TickType_t start = xTaskGetTickCount();
+    do {
+        vTaskDelay(pdMS_TO_TICKS(HTTP_RETRY_DELAY_MS));
+    } while (!c->stop && !wifi_connection_is_ready() &&
+             xTaskGetTickCount() - start < pdMS_TO_TICKS(HTTP_RECONNECT_MS));
+    return c->stop ? err : open_https(c, c->url, c->initial_offset, c->initial_etag, false);
+}
 
 static bool resume_https(play_ctx_t *c)
 {
@@ -404,7 +428,7 @@ static bool resume_https(play_ctx_t *c)
 static int read_source(play_ctx_t *c, int chunk_bytes)
 {
     if (c->usb_slot) {
-        return usb_library_read(c->usb_slot, (uint32_t)c->http_next_byte, c->chunk);
+        return usb_library_read(c->usb_slot, (uint32_t)c->http_next_byte, c->chunk, &s_stop);
     }
     if (!c->http) {
         return (int)read(c->fd, c->chunk, chunk_bytes);
@@ -424,13 +448,30 @@ static void reader_task(void *arg)
     int64_t stalled_at_us = 0;
     bool resumed_without_data = false;
     TickType_t last_usb_poll = xTaskGetTickCount();
+    bool owns_https = false;
 
-    while (!c->stop && !s_stop) {
+    if (c->url) {
+        /* A stopped decoder can release I2S while its HTTPS call returns. */
+        while (!c->stop && !s_stop) {
+            bool available = false;
+            if (atomic_compare_exchange_strong(&s_https_reader_busy, &available, true)) {
+                owns_https = true;
+                break;
+            }
+            vTaskDelay(1);
+        }
+        if (owns_https && !c->stop && !s_stop && open_initial_stream(c) != ESP_OK) {
+            c->read_error = true;
+            c->eof = true;
+        }
+    }
+
+    while (!c->stop && !s_stop && !c->read_error) {
         TickType_t now = xTaskGetTickCount();
         if (c->usb_slot && now - last_usb_poll >= pdMS_TO_TICKS(USB_CATALOG_POLL_MS) &&
             (c->eof || xStreamBufferBytesAvailable(c->sb) >= USB_REFILL_BYTES)) {
             last_usb_poll = now;
-            usb_library_refresh_active();
+            usb_library_refresh_active(&s_stop);
         }
         if (c->eof) {
             /* Even with the full track already buffered, USB can still refresh while paused. */
@@ -483,7 +524,17 @@ static void reader_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
-    xSemaphoreGive(c->reader_done);
+    if (owns_https) {
+        if (c->http) {
+            esp_http_client_cleanup(c->http);
+            c->http = NULL;
+        }
+        s_https_reader_busy = false;
+    }
+    if (c->reader_done) {
+        xSemaphoreGive(c->reader_done);
+    }
+    ctx_release(c);
     vTaskDelete(NULL);
 }
 
@@ -502,7 +553,8 @@ static size_t stream_read_fully(play_ctx_t *c, uint8_t *dst, size_t len)
     size_t got = 0;
     const size_t refill_bytes = c->url ? HTTP_REFILL_BYTES : c->usb_slot ? USB_REFILL_BYTES : 0;
     while (got < len && !s_stop) {
-        size_t n = xStreamBufferReceive(c->sb, dst + got, len - got, pdMS_TO_TICKS(50));
+        TickType_t wait = pdMS_TO_TICKS(s_i2s_on ? 50 : 20);
+        size_t n = xStreamBufferReceive(c->sb, dst + got, len - got, wait);
         got += n;
         if (n == 0) {
             if (drained(c)) {
@@ -663,7 +715,7 @@ out:
 
 static void ctx_free(play_ctx_t *c)
 {
-    if (c->http)      esp_http_client_cleanup(c->http);
+    free(c->initial_etag);
     free(c->url);
     if (c->fd >= 0)   close(c->fd);
     if (c->chunk)     heap_caps_free(c->chunk);
@@ -672,18 +724,24 @@ static void ctx_free(play_ctx_t *c)
     free(c);
 }
 
+static void ctx_release(play_ctx_t *c)
+{
+    if (atomic_fetch_sub(&c->owners, 1) == 1) {
+        ctx_free(c);
+    }
+}
+
 static void decoder_task(void *arg)
 {
     play_ctx_t *c = arg;
     s_pcm_gain = 0;
     bool completed = decode_loop(c);
 
-    /* Stop the reader and wait for it to exit. */
     c->stop = true;
-    xSemaphoreTake(c->reader_done, portMAX_DELAY);
-
-    /* Let the DMA ring release its old audio before handing off the track. */
     esp_err_t err = drain_audio_output();
+    if (c->reader_done) {
+        xSemaphoreTake(c->reader_done, portMAX_DELAY);
+    }
     if (err != ESP_OK) {
         completed = false;
         ESP_LOGE(TAG, "I2S shutdown failed: %s", esp_err_to_name(err));
@@ -692,7 +750,7 @@ static void decoder_task(void *arg)
     ESP_LOGI(TAG, "playback ended (decoder stack high-water mark: %u bytes free)",
              (unsigned)uxTaskGetStackHighWaterMark(NULL));
 
-    ctx_free(c);
+    ctx_release(c);
     s_completed = completed && !s_stop;
     s_playing = false;
     vTaskDelete(NULL);
@@ -891,6 +949,7 @@ static void bluetooth_audio_task(void *arg)
         }
     }
     gpio_set_level(BLUETOOTH_S3_ENABLE, 0);
+    esp_err_t output_err = drain_audio_output();
     if (reader_started) {
         link.stop = true;
         xSemaphoreTake(link.reader_done, portMAX_DELAY);
@@ -904,7 +963,6 @@ static void bluetooth_audio_task(void *arg)
     if (link.reader_done) vSemaphoreDelete(link.reader_done);
     s_bluetooth_has_audio = false;
     s_bluetooth_is_paired = false;
-    esp_err_t output_err = drain_audio_output();
     if (err != ESP_OK || output_err != ESP_OK) {
         ESP_LOGE(TAG, "Bluetooth In stopped: %s", esp_err_to_name(err != ESP_OK ? err : output_err));
     }
@@ -1040,22 +1098,11 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     atomic_init(&c->stop, false);
     if (use_https) {
         c->url = strdup(location);
-        if (!c->url) {
+        c->initial_offset = offset;
+        c->initial_etag = offset ? strdup(etag) : NULL;
+        if (!c->url || (offset && !c->initial_etag)) {
             ctx_free(c);
             return ESP_ERR_NO_MEM;
-        }
-        esp_err_t err = open_https(c, c->url, offset, etag, false);
-        if (err == ESP_ERR_HTTP_CONNECT) {
-            /* A failed connection may leave transport state inside the client. */
-            esp_http_client_cleanup(c->http);
-            c->http = NULL;
-            ESP_LOGW(TAG, "HTTPS connection failed; retrying once");
-            vTaskDelay(pdMS_TO_TICKS(HTTP_RETRY_DELAY_MS));
-            err = open_https(c, c->url, offset, etag, false);
-        }
-        if (err != ESP_OK) {
-            ctx_free(c);
-            return err;
         }
     } else if (!usb_slot) {
         c->fd = open(location, O_RDONLY);
@@ -1074,14 +1121,19 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
         c->sb = xStreamBufferCreate(HTTP_EXTRA_READ_AHEAD_BYTES, 1);
     }
     if (!c->sb) {
-        c->sb = xStreamBufferCreate(use_https ? HTTP_READ_AHEAD_BYTES : FILE_READ_AHEAD_BYTES, 1);
+        size_t read_ahead = use_https ? HTTP_READ_AHEAD_BYTES :
+                            usb_slot ? USB_READ_AHEAD_BYTES : FLASH_READ_AHEAD_BYTES;
+        c->sb = xStreamBufferCreate(read_ahead, 1);
     }
-    c->reader_done = xSemaphoreCreateBinary();
-    if (!c->chunk || !c->sb || !c->reader_done) {
+    if (!use_https) {
+        c->reader_done = xSemaphoreCreateBinary();
+    }
+    if (!c->chunk || !c->sb || (!use_https && !c->reader_done)) {
         ctx_free(c);
         return ESP_ERR_NO_MEM;
     }
 
+    atomic_init(&c->owners, 2);
     s_stop = false;
     s_completed = false;
     s_paused = false;
@@ -1089,7 +1141,8 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     xQueueReset(s_info_q);
     s_playing = true;
 
-    if (xTaskCreatePinnedToCore(reader_task, "mp3_reader", READER_STACK_BYTES, c,
+    size_t reader_stack = use_https ? HTTP_READER_STACK_BYTES : READER_STACK_BYTES;
+    if (xTaskCreatePinnedToCore(reader_task, "mp3_reader", reader_stack, c,
                                 READER_PRIO, NULL, READER_CORE) != pdPASS) {
         s_playing = false;
         ctx_free(c);
@@ -1098,9 +1151,11 @@ static esp_err_t start_playback(const char *location, bool use_https, uint32_t o
     if (xTaskCreatePinnedToCore(decoder_task, "mp3_decoder", DECODER_STACK_BYTES, c,
                                 DECODER_PRIO, NULL, DECODER_CORE) != pdPASS) {
         c->stop = true;
-        xSemaphoreTake(c->reader_done, portMAX_DELAY);
+        if (c->reader_done) {
+            xSemaphoreTake(c->reader_done, portMAX_DELAY);
+        }
+        ctx_release(c);
         s_playing = false;
-        ctx_free(c);
         return ESP_ERR_NO_MEM;
     }
 

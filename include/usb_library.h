@@ -2,6 +2,7 @@
 #define USB_LIBRARY_H
 
 #include <stddef.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include "esp_err.h"
 
@@ -19,12 +20,12 @@ typedef enum {
 esp_err_t usb_library_init(void);
 usb_library_status_t usb_library_status(void);
 uint32_t usb_library_scan(void);
-void usb_library_refresh_active(void);
+void usb_library_refresh_active(const atomic_bool *stop);
 uint32_t usb_library_cached_tracks(void);
 uint32_t usb_library_duration_ms(size_t index);
 void usb_library_copy_title(size_t index, char *title, size_t size);
 /* Slots start at 1. Returns bytes read, zero at EOF, -1 on rejection,
  * or USB_LIBRARY_READ_RETRY on a temporary connection failure. */
-int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer);
+int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer, const atomic_bool *stop);
 
 #endif

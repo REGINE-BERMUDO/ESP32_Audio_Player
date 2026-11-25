@@ -62,16 +62,23 @@ esp_err_t usb_library_init(void)
     return err;
 }
 
-static bool read_exact(void *destination, size_t size, TickType_t start, TickType_t timeout)
+#define USB_CANCEL_POLL_MS 20
+
+static bool read_exact(void *destination, size_t size, TickType_t start, TickType_t timeout,
+                       const atomic_bool *stop)
 {
     uint8_t *position = destination;
     while (size > 0) {
         TickType_t elapsed = xTaskGetTickCount() - start;
-        if (elapsed >= timeout) {
+        if (elapsed >= timeout || (stop && *stop)) {
             return false;
         }
-        int count = usb_serial_jtag_read_bytes(position, size, timeout - elapsed);
-        if (count <= 0) {
+        TickType_t wait = timeout - elapsed;
+        if (stop && wait > pdMS_TO_TICKS(USB_CANCEL_POLL_MS)) {
+            wait = pdMS_TO_TICKS(USB_CANCEL_POLL_MS);
+        }
+        int count = usb_serial_jtag_read_bytes(position, size, wait);
+        if (count < 0) {
             return false;
         }
         position += count;
@@ -80,8 +87,12 @@ static bool read_exact(void *destination, size_t size, TickType_t start, TickTyp
     return true;
 }
 
-static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capacity)
+static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capacity,
+                    const atomic_bool *stop)
 {
+    if (stop && *stop) {
+        return USB_EXCHANGE_FAILED;
+    }
     usb_library_status_t status = usb_library_status();
     if (status == USB_LIBRARY_UNAVAILABLE || status == USB_LIBRARY_WAIT_CABLE) {
         s_status = status;
@@ -90,7 +101,8 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
     /* A live catalog poll must yield quickly to the audio reader. */
     const TickType_t timeout = pdMS_TO_TICKS(slot != 0 ? 250 : (offset == 2 || offset == 4) ? 40 : 150);
     const usb_request_t request = { {'P', 'P', 'L', 'Q'}, ++s_sequence, slot, offset };
-    if (usb_serial_jtag_write_bytes(&request, sizeof(request), timeout) != (int)sizeof(request)) {
+    TickType_t write_timeout = stop ? pdMS_TO_TICKS(USB_CANCEL_POLL_MS) : timeout;
+    if (usb_serial_jtag_write_bytes(&request, sizeof(request), write_timeout) != (int)sizeof(request)) {
         s_status = USB_LIBRARY_WAIT_BRIDGE;
         return -1;
     }
@@ -99,14 +111,14 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
     uint32_t magic = 0;
     const uint32_t reply_magic = UINT32_C(0x50504c52); /* PPLR in byte order */
     uint8_t byte;
-    while (read_exact(&byte, 1, start, timeout)) {
+    while (read_exact(&byte, 1, start, timeout, stop)) {
         magic = (magic << 8) | byte;
         if (magic != reply_magic) {
             continue;
         }
         magic = 0;
         usb_reply_t reply;
-        if (!read_exact(&reply, sizeof(reply), start, timeout)) {
+        if (!read_exact(&reply, sizeof(reply), start, timeout, stop)) {
             break;
         }
         if (reply.size > USB_LIBRARY_BLOCK_SIZE) {
@@ -117,7 +129,7 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
             size_t remaining = reply.size;
             while (remaining) {
                 size_t chunk = remaining < sizeof(discard) ? remaining : sizeof(discard);
-                if (!read_exact(discard, chunk, start, timeout)) {
+                if (!read_exact(discard, chunk, start, timeout, stop)) {
                     s_status = USB_LIBRARY_WAIT_BRIDGE;
                     return USB_EXCHANGE_FAILED;
                 }
@@ -125,7 +137,7 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
             }
             continue;
         }
-        if (!read_exact(buffer, reply.size, start, timeout)) {
+        if (!read_exact(buffer, reply.size, start, timeout, stop)) {
             break;
         }
         if (reply.sequence == request.sequence && reply.crc == esp_crc32_le(0, buffer, reply.size)) {
@@ -161,16 +173,16 @@ uint32_t usb_library_cached_tracks(void)
 uint32_t usb_library_scan(void)
 {
     uint8_t catalog[USB_CATALOG_FULL_SIZE];
-    int count = exchange(0, 3, catalog, sizeof(catalog));
+    int count = exchange(0, 3, catalog, sizeof(catalog), NULL);
     if (count == USB_REQUEST_REJECTED) {
-        count = exchange(0, 1, catalog, sizeof(catalog));
+        count = exchange(0, 1, catalog, sizeof(catalog), NULL);
     }
     s_live_catalog_opcode = 0;
     if (count == (int)USB_CATALOG_FULL_SIZE || count == (int)USB_CATALOG_TITLES_SIZE) {
         s_live_catalog_opcode = count == (int)USB_CATALOG_FULL_SIZE ? 4 : 2;
         publish_catalog(catalog, count);
-    } else if (count == USB_REQUEST_REJECTED && exchange(0, 0, catalog, 1) == 1) {
-        publish_catalog(catalog, 1);
+    } else if (count == USB_REQUEST_REJECTED && exchange(0, 0, catalog, 1, NULL) == 1) {
+        publish_catalog(catalog, 1, NULL);
     } else {
         s_tracks = 0;
         return 0;
@@ -180,14 +192,14 @@ uint32_t usb_library_scan(void)
     return tracks;
 }
 
-void usb_library_refresh_active(void)
+void usb_library_refresh_active(const atomic_bool *stop)
 {
     if (!s_live_catalog_opcode) {
         return;
     }
     uint8_t catalog[USB_CATALOG_FULL_SIZE];
     /* The reader owns the USB exchange during playback. Live opcodes keep its file open. */
-    int count = exchange(0, s_live_catalog_opcode, catalog, sizeof(catalog));
+    int count = exchange(0, s_live_catalog_opcode, catalog, sizeof(catalog), stop);
     size_t expected = s_live_catalog_opcode == 4 ? USB_CATALOG_FULL_SIZE : USB_CATALOG_TITLES_SIZE;
     if (count == (int)expected) {
         publish_catalog(catalog, expected);
@@ -219,12 +231,12 @@ void usb_library_copy_title(size_t index, char *title, size_t size)
     title[count - 1] = '\0';
 }
 
-int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
+int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer, const atomic_bool *stop)
 {
-    int count = exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE);
+    int count = exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE, stop);
     /* Retry the same position after a slow response or a damaged packet. */
-    if (count == USB_EXCHANGE_FAILED) {
-        count = exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE);
+    if (count == USB_EXCHANGE_FAILED && !*stop) {
+        count = exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE, stop);
     }
     if (count >= 0) {
         s_status = USB_LIBRARY_READY;
@@ -238,7 +250,7 @@ int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
 esp_err_t usb_library_init(void) { return ESP_ERR_NOT_SUPPORTED; }
 usb_library_status_t usb_library_status(void) { return USB_LIBRARY_UNAVAILABLE; }
 uint32_t usb_library_scan(void) { return 0; }
-void usb_library_refresh_active(void) {}
+void usb_library_refresh_active(const atomic_bool *stop) { (void)stop; }
 uint32_t usb_library_cached_tracks(void) { return 0; }
 uint32_t usb_library_duration_ms(size_t index) { (void)index; return 0; }
 void usb_library_copy_title(size_t index, char *title, size_t size)
@@ -247,11 +259,12 @@ void usb_library_copy_title(size_t index, char *title, size_t size)
     (void)title;
     (void)size;
 }
-int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
+int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer, const atomic_bool *stop)
 {
     (void)slot;
     (void)offset;
     (void)buffer;
+    (void)stop;
     return -1;
 }
 #endif

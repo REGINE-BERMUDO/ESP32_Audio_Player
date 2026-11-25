@@ -31,7 +31,7 @@ esp_err_t mp3_player_start_bluetooth(void);
 bool mp3_player_bluetooth_active(void);
 bool mp3_player_bluetooth_paired(void);
 
-/* Open an HTTPS MP3 stream, then decode it in the existing playback tasks. */
+/* Start playback tasks. The reader opens the HTTPS stream in the background. */
 esp_err_t mp3_player_start_url(const char *url);
 
 /* Skip a known metadata prefix when the server still has the indexed file version. */
