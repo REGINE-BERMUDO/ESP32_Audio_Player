@@ -18,6 +18,15 @@ NATIVE_USB_ID = (0x303A, 0x1001)
 DEFAULT_LIBRARY = Path(__file__).resolve().parents[1] / "usb-music"
 
 
+def syncsafe_size(data):
+    size = 0
+    for byte in data:
+        if byte & 0x80:
+            return None
+        size = (size << 7) | byte
+    return size
+
+
 def audio_bounds(stream):
     """Skip a valid leading ID3v2 tag so cover art stays on the laptop."""
     end = stream.seek(0, 2)
@@ -25,13 +34,60 @@ def audio_bounds(stream):
     header = stream.read(10)
     if len(header) < 10 or header[:3] != b"ID3" or header[3] not in (2, 3, 4):
         return 0, end
-    if any(byte & 0x80 for byte in header[6:10]):
+    size = syncsafe_size(header[6:10])
+    if size is None:
         return 0, end
-    size = 0
-    for byte in header[6:10]:
-        size = (size << 7) | byte
     start = 10 + size + (10 if header[3] == 4 and header[5] & 0x10 else 0)
     return (start, end - start) if start < end else (0, end)
+
+
+def id3_title(stream, file_size):
+    """Read a title without loading cover art or altering the audio stream."""
+    header = stream.read(10)
+    if len(header) == 10 and header[:3] == b"ID3" and header[3] in (2, 3, 4):
+        version, flags = header[3], header[5]
+        tag_size = syncsafe_size(header[6:10])
+        # Older whole-tag unsynchronisation and compressed v2.2 tags need a separate parser.
+        supported = not (version < 4 and flags & 0x80) and not (version == 2 and flags & 0x40)
+        if supported and tag_size and tag_size <= file_size - 10:
+            end = 10 + tag_size
+            if version >= 3 and flags & 0x40:
+                size_bytes = stream.read(4)
+                extra = syncsafe_size(size_bytes) if version == 4 else 4 + int.from_bytes(size_bytes, "big")
+                if len(size_bytes) != 4 or extra is None or not 4 <= extra <= tag_size:
+                    end = 0
+                else:
+                    stream.seek(10 + extra)
+            id_bytes = 3 if version == 2 else 4
+            header_bytes = 6 if version == 2 else 10
+            while stream.tell() + header_bytes <= end:
+                frame = stream.read(header_bytes)
+                if len(frame) != header_bytes or not frame[0]:
+                    break
+                size_bytes = frame[id_bytes:6 if version == 2 else 8]
+                size = syncsafe_size(size_bytes) if version == 4 else int.from_bytes(size_bytes, "big")
+                if not size or stream.tell() + size > end:
+                    break
+                if frame[:id_bytes] in (b"TT2", b"TIT2"):
+                    format_flags = frame[9] if version >= 3 else 0
+                    if format_flags & ~(0x02 if version == 4 else 0):
+                        break
+                    value = stream.read(min(size, 4096))
+                    if version == 4 and (flags & 0x80 or format_flags & 0x02):
+                        value = value.replace(b"\xff\x00", b"\xff")
+                    encodings = ("latin-1", "utf-16", "utf-16-be", "utf-8")
+                    if value and value[0] < len(encodings):
+                        title = value[1:].decode(encodings[value[0]], errors="replace").split("\0", 1)[0]
+                        if title.strip():
+                            return title
+                    break
+                stream.seek(size, 1)
+    if file_size >= 128:
+        stream.seek(-128, 2)
+        tag = stream.read(33)
+        if tag[:3] == b"TAG":
+            return tag[3:].decode("latin-1").rstrip("\0 ")
+    return ""
 
 
 def scan_folder(folder, previous, active_slot=None):
@@ -62,12 +118,14 @@ def scan_folder(folder, previous, active_slot=None):
     return files
 
 
-def catalog_packet(files):
+def catalog_packet(files, titles_by_path):
     inventory = sum(1 << (slot - 1) for slot in files)
     titles = bytearray((TRACK_COUNT - NUMBERED_TRACKS) * TITLE_BYTES)
     for slot, path in files.items():
         if slot > NUMBERED_TRACKS:
-            title = path.stem.encode("utf-8")[:TITLE_BYTES - 1].decode("utf-8", "ignore").encode("utf-8")
+            cached = titles_by_path.get(path)
+            title = cached[1] if cached else path.stem
+            title = title.encode("utf-8")[:TITLE_BYTES - 1].decode("utf-8", "ignore").encode("utf-8")
             start = (slot - NUMBERED_TRACKS - 1) * TITLE_BYTES
             titles[start:start + len(title)] = title
     return struct.pack("<H", inventory) + titles
@@ -79,6 +137,7 @@ class MusicSession:
     def __init__(self, folder):
         self.folder = folder
         self.files = {}
+        self.titles = {}
         self.stream = None
         self.slot = None
 
@@ -106,8 +165,26 @@ class MusicSession:
         if files != self.files:
             print(f"S3 found {len(files)} track(s).", flush=True)
         self.files = files
-        packet = catalog_packet(files)
-        return packet[:1] if offset == 0 else packet
+        if offset == 0:
+            return bytes([sum(1 << (slot - 1) for slot in files if slot <= NUMBERED_TRACKS)])
+        titles = {}
+        for slot, path in files.items():
+            if slot <= NUMBERED_TRACKS:
+                continue
+            try:
+                info = path.stat()
+                stamp = (info.st_size, info.st_mtime_ns)
+                cached = self.titles.get(path)
+                if cached and cached[0] == stamp:
+                    titles[path] = cached
+                    continue
+                with path.open("rb") as stream:
+                    title = id3_title(stream, info.st_size)
+                titles[path] = (stamp, " ".join(title.split()) or path.stem)
+            except OSError:
+                pass
+        self.titles = titles
+        return catalog_packet(files, titles)
 
     def read(self, slot, offset):
         if slot not in self.files:
