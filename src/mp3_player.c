@@ -91,6 +91,7 @@ typedef struct {
 static i2s_chan_handle_t s_tx;
 #if CONFIG_IDF_TARGET_ESP32S3
 static i2s_chan_handle_t s_bluetooth_rx;
+static atomic_bool s_bluetooth_has_audio;
 #endif
 static uint32_t          s_rate = 44100;
 static uint32_t          s_next_playback_id;
@@ -691,11 +692,37 @@ static void decoder_task(void *arg)
 }
 
 #if CONFIG_IDF_TARGET_ESP32S3
+static bool bluetooth_pcm_has_signal(const int16_t *pcm, size_t frames)
+{
+    if (frames < 2) {
+        return false;
+    }
+    int minimum[] = {pcm[0], pcm[1]};
+    int maximum[] = {pcm[0], pcm[1]};
+    for (size_t i = 1; i < frames; ++i) {
+        for (size_t channel = 0; channel < 2; ++channel) {
+            int sample = pcm[2 * i + channel];
+            if (sample < minimum[channel]) {
+                minimum[channel] = sample;
+            }
+            if (sample > maximum[channel]) {
+                maximum[channel] = sample;
+            }
+        }
+    }
+    /* Ignore silence or a stuck data line, even if the constant value is nonzero. */
+    return maximum[0] - minimum[0] > 32 || maximum[1] - minimum[1] > 32;
+}
+
 static void bluetooth_audio_task(void *arg)
 {
     (void)arg;
     int16_t pcm[DMA_FRAME_NUM * 4] = {0};
     bool receiving = false;
+    int64_t last_signal_us = 0;
+    int64_t peer_active_since_us = 0;
+    bool reported_signal = false;
+    bool reported_missing_pcm = false;
     s_pcm_gain = 0;
     esp_err_t err = prepare_rate(BLUETOOTH_LINK_RATE);
     if (err == ESP_OK && !s_stop) {
@@ -717,13 +744,37 @@ static void bluetooth_audio_task(void *arg)
         if (err == ESP_ERR_TIMEOUT) {
             err = ESP_OK;
         }
+        int64_t now_us = esp_timer_get_time();
+        bool peer_active = gpio_get_level(BLUETOOTH_S3_ACTIVE) != 0;
+        if (peer_active && !peer_active_since_us) {
+            peer_active_since_us = now_us;
+        } else if (!peer_active) {
+            peer_active_since_us = 0;
+        }
+        size_t frames = bytes / (2 * sizeof(int16_t));
+        if (err == ESP_OK && bluetooth_pcm_has_signal(pcm, frames)) {
+            last_signal_us = now_us;
+            if (!reported_signal) {
+                ESP_LOGI(TAG, "Received Bluetooth PCM on GPIO%d (status GPIO%d %s)",
+                         BLUETOOTH_S3_DIN, BLUETOOTH_S3_ACTIVE, peer_active ? "high" : "low");
+                reported_signal = true;
+            }
+        } else if (!reported_signal && !reported_missing_pcm && peer_active_since_us &&
+                   now_us - peer_active_since_us > 600000) {
+            ESP_LOGW(TAG, "WROOM reports active, but no audio detected on GPIO%d", BLUETOOTH_S3_DIN);
+            reported_missing_pcm = true;
+        }
+        /* Hold the indicator through short quiet passages. */
+        bool has_audio = last_signal_us && now_us - last_signal_us < 350000;
+        s_bluetooth_has_audio = peer_active || has_audio;
         if (err == ESP_OK && bytes && !s_stop) {
-            if (!mp3_player_bluetooth_active()) {
+            if (!peer_active && !has_audio) {
                 memset(pcm, 0, bytes);
             }
-            err = write_pcm(pcm, (int)(bytes / (2 * sizeof(int16_t))), 2);
+            err = write_pcm(pcm, (int)frames, 2);
         }
     }
+    s_bluetooth_has_audio = false;
     gpio_set_level(BLUETOOTH_S3_ENABLE, 0);
     if (receiving) {
         i2s_channel_disable(s_bluetooth_rx);
@@ -763,7 +814,7 @@ esp_err_t mp3_player_start_bluetooth(void)
 bool mp3_player_bluetooth_active(void)
 {
 #if CONFIG_IDF_TARGET_ESP32S3
-    return gpio_get_level(BLUETOOTH_S3_ACTIVE) != 0;
+    return s_bluetooth_has_audio;
 #else
     return false;
 #endif
