@@ -151,6 +151,10 @@ static void output_task(void *arg)
     pcm_resampler_t state = {0};
     unsigned last_format = 0;
     bool running = false;
+    unsigned empty_reads = 0;
+    bool reported_pcm = false;
+    bool reported_output = false;
+    bool reported_error = false;
 
     for (;;) {
         bool enabled = gpio_get_level(BLUETOOTH_RECEIVER_ENABLE);
@@ -165,6 +169,10 @@ static void output_task(void *arg)
             }
             xStreamBufferReset(s_pcm);
             last_format = 0;
+            empty_reads = 0;
+            reported_pcm = false;
+            reported_output = false;
+            reported_error = false;
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
@@ -175,7 +183,14 @@ static void output_task(void *arg)
         size_t bytes = xStreamBufferReceive(s_pcm, input, INPUT_FRAMES * frame_bytes,
                                             pdMS_TO_TICKS(30));
         if (!bytes) {
+            if (++empty_reads == 20 && !reported_pcm) {
+                ESP_LOGW(TAG, "Phone stream started but no decoded PCM arrived");
+            }
             continue;
+        }
+        if (!reported_pcm) {
+            ESP_LOGI(TAG, "Received decoded phone audio");
+            reported_pcm = true;
         }
         if (format != last_format) {
             state = (pcm_resampler_t){0};
@@ -183,15 +198,29 @@ static void output_task(void *arg)
         }
         size_t frames = resample(&state, input, bytes / frame_bytes, channels, format >> 2, output);
         if (!running) {
-            if (i2s_channel_enable(s_tx) != ESP_OK) {
+            esp_err_t err = i2s_channel_enable(s_tx);
+            if (err != ESP_OK) {
+                if (!reported_error) {
+                    ESP_LOGW(TAG, "Could not enable I2S output: %s", esp_err_to_name(err));
+                    reported_error = true;
+                }
                 vTaskDelay(pdMS_TO_TICKS(20));
                 continue;
             }
             running = true;
         }
-        size_t written;
+        size_t written = 0;
         esp_err_t err = i2s_channel_write(s_tx, output, frames * sizeof(int16_t) * 2, &written, 50);
-        gpio_set_level(BLUETOOTH_RECEIVER_ACTIVE, err == ESP_OK && written > 0);
+        bool active = err == ESP_OK && written > 0;
+        gpio_set_level(BLUETOOTH_RECEIVER_ACTIVE, active);
+        if (active && !reported_output) {
+            ESP_LOGI(TAG, "Sent phone audio over I2S to the S3");
+            reported_output = true;
+        } else if (!active && !reported_error) {
+            ESP_LOGW(TAG, "I2S output stalled: %s (%u bytes written). Check BCLK and WS.",
+                     esp_err_to_name(err), (unsigned)written);
+            reported_error = true;
+        }
     }
 }
 
