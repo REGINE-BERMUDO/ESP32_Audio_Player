@@ -25,7 +25,8 @@ shared ground. Each ESP32 uses its own USB cable.
 1. Upload the firmware with `pio run -e esp32s3 -t upload`.
 2. Hold Middle for about one second to cycle **CLOUD → SPIFFS → USB → BT IN → CLOUD**.
    The OLED appends `V` for volume controls or `T` for track controls. Double-click
-   Middle to switch between those controls.
+   Middle to switch between those controls. All modes use the same volume curve,
+   with about 3 dB of headroom at the highest setting.
 3. Power-cycle with Wi-Fi unavailable, then select **SPIFFS**. Verify that a local
    track plays through to the next one. Select **USB** to try the laptop library
    with the bridge running.
@@ -42,8 +43,9 @@ after upload.
 
 Put MP3 originals in `usb-music/`. Connect the S3's **native USB** port (often
 marked USB or OTG) to the laptop. The bridge finds this port automatically
-and reconnects if the cable is unplugged. Run it with a Python interpreter
-that has PySerial installed.
+and reconnects if the cable is unplugged. During short dropouts the S3 retries
+the same position in the track. Run the bridge with a Python interpreter that
+has PySerial installed.
 
 After installing this firmware, restart any already-running copy of the bridge
 once so it loads the updated script. You can then copy up to nine additional

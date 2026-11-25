@@ -103,13 +103,26 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
         if (!read_exact(&reply, sizeof(reply), start, timeout)) {
             break;
         }
-        if (reply.sequence != request.sequence || reply.size > capacity) {
+        if (reply.size > USB_LIBRARY_BLOCK_SIZE) {
+            continue;
+        }
+        if (reply.size > capacity) {
+            uint8_t discard[32];
+            size_t remaining = reply.size;
+            while (remaining) {
+                size_t chunk = remaining < sizeof(discard) ? remaining : sizeof(discard);
+                if (!read_exact(discard, chunk, start, timeout)) {
+                    s_status = USB_LIBRARY_WAIT_BRIDGE;
+                    return USB_EXCHANGE_FAILED;
+                }
+                remaining -= chunk;
+            }
             continue;
         }
         if (!read_exact(buffer, reply.size, start, timeout)) {
             break;
         }
-        if (reply.crc == esp_crc32_le(0, buffer, reply.size)) {
+        if (reply.sequence == request.sequence && reply.crc == esp_crc32_le(0, buffer, reply.size)) {
             return reply.status == 0 ? reply.size : USB_REQUEST_REJECTED;
         }
     }
@@ -154,13 +167,16 @@ int usb_library_read(unsigned slot, uint32_t offset, uint8_t *buffer)
 {
     int count = exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE);
     /* Retry the same position after a slow response or a damaged packet. */
-    if (count < 0) {
+    if (count == USB_EXCHANGE_FAILED) {
         count = exchange(slot, offset, buffer, USB_LIBRARY_BLOCK_SIZE);
     }
     if (count >= 0) {
         s_status = USB_LIBRARY_READY;
     }
-    return count < 0 ? USB_EXCHANGE_FAILED : count;
+    if (count == USB_EXCHANGE_FAILED) {
+        return USB_LIBRARY_READ_RETRY;
+    }
+    return count == USB_REQUEST_REJECTED ? -1 : count;
 }
 #else
 esp_err_t usb_library_init(void) { return ESP_ERR_NOT_SUPPORTED; }

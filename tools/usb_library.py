@@ -73,11 +73,6 @@ def catalog_packet(files):
     return struct.pack("<H", inventory) + titles
 
 
-def serve(port, folder):
-    with MusicSession(folder) as library:
-        exchange_requests(port, library)
-
-
 class MusicSession:
     """Keep one open file for sequential reads and refresh only at catalog requests."""
 
@@ -134,7 +129,7 @@ class MusicSession:
 def exchange_requests(port, library):
     backlog = bytearray()
     while True:
-        backlog.extend(port.read(max(1, min(256, port.in_waiting))))
+        backlog.extend(port.read(REQUEST.size - len(backlog)))
         while len(backlog) >= REQUEST.size:
             start = backlog.find(b"PPLQ")
             if start < 0:
@@ -170,7 +165,7 @@ def find_port(requested, ports):
     return None
 
 
-def wait_for_bridge(serial, list_ports, requested, folder):
+def wait_for_bridge(serial, list_ports, requested, library):
     last_message = None
     while True:
         name = find_port(requested, list_ports.comports())
@@ -186,7 +181,7 @@ def wait_for_bridge(serial, list_ports, requested, folder):
                 with port:
                     print(f"Connected to {name}. Select USB on Pocket Player.", flush=True)
                     last_message = None
-                    serve(port, folder)
+                    exchange_requests(port, library)
             except OSError as error:
                 message = f"USB connection interrupted on {name}: {error}. Retrying."
         if message != last_message:
@@ -204,7 +199,8 @@ def run_library(args, parser):
 
     try:
         print(f"USB library folder: {args.folder}. Press Ctrl+C to stop.", flush=True)
-        wait_for_bridge(serial, list_ports, args.port, args.folder)
+        with MusicSession(args.folder) as library:
+            wait_for_bridge(serial, list_ports, args.port, library)
     except KeyboardInterrupt:
         return
     except (OSError, ValueError) as error:

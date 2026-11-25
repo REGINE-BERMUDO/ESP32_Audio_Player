@@ -37,6 +37,8 @@ static const char *TAG = "mp3_player";
 #define HTTP_EXTRA_READ_AHEAD_BYTES (48 * 1024)
 #define HTTP_HEAP_RESERVE_BYTES (80 * 1024)
 #define HTTP_REFILL_BYTES (16 * 1024)
+#define USB_REFILL_BYTES (3 * USB_LIBRARY_BLOCK_SIZE)
+#define USB_RECONNECT_MS 5000
 #define READ_CHUNK_BYTES     4096
 #define HTTP_READ_CHUNK_BYTES 1024
 #define HTTP_TIMEOUT_MS      5000
@@ -315,6 +317,18 @@ static int ramp_gain(int gain, int target, int step)
     return target;
 }
 
+/* Keep low settings linear and leave about 3 dB of headroom at the top. */
+static int speaker_target_gain(mp3_volume_state_t volume)
+{
+    if (volume.muted) {
+        return 0;
+    }
+    if (volume.percent <= 50) {
+        return volume.percent * GAIN_FULL_SCALE / 100;
+    }
+    return GAIN_FULL_SCALE / 2 + (volume.percent - 50) * GAIN_FULL_SCALE / 250;
+}
+
 /* Smooth volume changes before sending the stereo samples to the I2S DMA ring. */
 static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
 {
@@ -324,7 +338,7 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
     }
 
     mp3_volume_state_t volume = mp3_player_get_volume_state();
-    const int target = volume.muted ? 0 : (volume.percent * GAIN_FULL_SCALE) / 100;
+    const int target = speaker_target_gain(volume);
     const int step = GAIN_FULL_SCALE * 1000 / (s_rate * GAIN_RAMP_MS);
     int gain = s_pcm_gain;
     for (int i = 0; i < frames; i++) {
@@ -445,6 +459,14 @@ static void reader_task(void *arg)
                     continue;
                 }
             }
+            if (c->usb_slot && n == USB_LIBRARY_READ_RETRY) {
+                int64_t now_us = esp_timer_get_time();
+                stalled_at_us = stalled_at_us ? stalled_at_us : now_us;
+                if (now_us - stalled_at_us < USB_RECONNECT_MS * 1000LL) {
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                    continue;
+                }
+            }
             if (n < 0 && c->http && !resumed_without_data && resume_https(c)) {
                 resumed_without_data = true;
                 stalled_at_us = 0;
@@ -477,6 +499,7 @@ static inline bool drained(const play_ctx_t *c)
 static size_t stream_read_fully(play_ctx_t *c, uint8_t *dst, size_t len)
 {
     size_t got = 0;
+    const size_t refill_bytes = c->url ? HTTP_REFILL_BYTES : c->usb_slot ? USB_REFILL_BYTES : 0;
     while (got < len && !s_stop) {
         size_t n = xStreamBufferReceive(c->sb, dst + got, len - got, pdMS_TO_TICKS(50));
         got += n;
@@ -484,11 +507,11 @@ static size_t stream_read_fully(play_ctx_t *c, uint8_t *dst, size_t len)
             if (drained(c)) {
                 break;
             }
-            if (c->url && s_i2s_on && !s_paused && !s_stop) {
+            if (refill_bytes && s_i2s_on && !s_paused && !s_stop) {
                 /* Wait for enough audio to avoid playing a burst after each slow packet. */
                 s_buffering = true;
                 while (!c->eof && !s_stop && !s_paused &&
-                       xStreamBufferBytesAvailable(c->sb) < HTTP_REFILL_BYTES) {
+                       xStreamBufferBytesAvailable(c->sb) < refill_bytes) {
                     vTaskDelay(pdMS_TO_TICKS(20));
                 }
                 s_buffering = false;
