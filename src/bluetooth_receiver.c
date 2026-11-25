@@ -4,7 +4,6 @@
 #include <stdbool.h>
 #include <string.h>
 
-#include "driver/i2s_std.h"
 #include "esp_a2dp_api.h"
 #include "esp_bt.h"
 #include "esp_bt_device.h"
@@ -22,7 +21,6 @@
 #define PCM_PREROLL_BYTES (4 * 1024)
 #define PCM_TARGET_BYTES (6 * 1024)
 #define MAX_RATE_TRIM_HZ 120
-#define MAX_OUTPUT_FRAMES ((INPUT_FRAMES * (BLUETOOTH_LINK_RATE + MAX_RATE_TRIM_HZ) + 15999) / 16000)
 
 typedef struct {
     bool connected;
@@ -38,7 +36,6 @@ typedef struct {
 static const char *TAG = "BluetoothReceiver";
 static StreamBufferHandle_t s_pcm;
 static QueueHandle_t s_peer;
-static i2s_chan_handle_t s_tx;
 static atomic_bool s_enabled;
 static atomic_bool s_paired;
 static atomic_bool s_streaming;
@@ -121,8 +118,7 @@ static size_t resample(pcm_resampler_t *state, const int16_t *input, size_t fram
                         fraction / output_rate);
             int32_t r = state->previous[1] + (int32_t)(((int64_t)right - state->previous[1]) *
                         fraction / output_rate);
-            output[2 * produced] = (int16_t)l;
-            output[2 * produced + 1] = (int16_t)r;
+            output[produced] = (int16_t)((l + r) / 2);
             ++produced;
         }
         state->previous[0] = left;
@@ -148,106 +144,116 @@ static void update_discovery(bool enabled)
     }
 }
 
+static bool send_frame(uint8_t sequence, bool paired, uint16_t rate,
+                       const int16_t *pcm, uint16_t frames)
+{
+    bluetooth_frame_t header = {
+        .magic = BLUETOOTH_FRAME_MAGIC, .frames = frames, .rate = rate,
+        .paired = paired, .sequence = sequence,
+    };
+    header.crc = bluetooth_frame_crc(&header, pcm);
+    for (unsigned attempt = 0; attempt < 2; ++attempt) {
+        if (!gpio_get_level(BLUETOOTH_RECEIVER_ENABLE)) return false;
+        if (uart_write_bytes(BLUETOOTH_UART, &header, sizeof(header)) != sizeof(header)) return false;
+        size_t payload_bytes = frames * sizeof(*pcm);
+        if (payload_bytes &&
+            uart_write_bytes(BLUETOOTH_UART, pcm, payload_bytes) != (int)payload_bytes) return false;
+        uint8_t ack[2];
+        if (uart_read_bytes(BLUETOOTH_UART, ack, sizeof(ack), pdMS_TO_TICKS(40)) == sizeof(ack) &&
+            ack[0] == BLUETOOTH_ACK_MAGIC && ack[1] == sequence) {
+            return true;
+        }
+        uart_flush_input(BLUETOOTH_UART);
+    }
+    return false;
+}
+
 static void output_task(void *arg)
 {
     (void)arg;
     static int16_t input[INPUT_FRAMES * 2];
-    static int16_t output[MAX_OUTPUT_FRAMES * 2];
+    static int16_t output[BLUETOOTH_MAX_FRAMES];
     pcm_resampler_t state = {0};
+    uint8_t sequence = 0;
     unsigned last_format = 0;
-    bool running = false;
-    bool paired = false;
-    int rate_trim = 0;
-    unsigned empty_reads = 0;
-    bool reported_pcm = false;
-    bool reported_output = false;
+    bool primed = false;
+    bool reported_audio = false;
     bool reported_error = false;
+    int rate_trim = 0;
+    TickType_t last_status = 0;
 
     for (;;) {
         bool enabled = gpio_get_level(BLUETOOTH_RECEIVER_ENABLE);
         if (enabled != s_enabled) {
+            uart_flush_input(BLUETOOTH_UART);
             update_discovery(enabled);
-        }
-        bool connected = enabled && s_paired;
-        if (connected != paired) {
-            gpio_set_level(BLUETOOTH_RECEIVER_PAIRED, connected);
-            paired = connected;
+            last_status = xTaskGetTickCount() - pdMS_TO_TICKS(100);
         }
         if (!enabled || !s_streaming) {
-            if (running) {
-                i2s_channel_disable(s_tx);
-                running = false;
-            }
             xStreamBufferReset(s_pcm);
+            primed = false;
             last_format = 0;
-            rate_trim = 0;
-            empty_reads = 0;
-            reported_pcm = false;
-            reported_output = false;
-            reported_error = false;
+            if (!enabled) {
+                reported_audio = reported_error = false;
+            }
+        }
+        if (!enabled) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
 
         unsigned format = s_format;
         unsigned channels = format & 3u;
+        uint16_t rate = format >> 2;
         size_t frame_bytes = channels * sizeof(int16_t);
         size_t queued = xStreamBufferBytesAvailable(s_pcm);
-        if (!running && queued < PCM_PREROLL_BYTES) {
-            if (++empty_reads == 60 && !reported_pcm) {
-                ESP_LOGW(TAG, "Phone stream started but the PCM buffer did not fill");
+        if (!s_streaming || (!primed && queued < PCM_PREROLL_BYTES)) {
+            TickType_t now = xTaskGetTickCount();
+            if (now - last_status >= pdMS_TO_TICKS(100)) {
+                last_status = now;
+                if (send_frame(++sequence, s_paired, 0, NULL, 0)) {
+                    reported_error = false;
+                } else if (!reported_error) {
+                    ESP_LOGW(TAG, "No acknowledgement from the S3");
+                    reported_error = true;
+                }
             }
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
         size_t bytes = xStreamBufferReceive(s_pcm, input, INPUT_FRAMES * frame_bytes,
-                                            pdMS_TO_TICKS(30));
+                                           pdMS_TO_TICKS(30));
         if (!bytes) {
-            i2s_channel_disable(s_tx);
-            running = false;
+            primed = false;
             last_format = 0;
-            rate_trim = 0;
             continue;
-        }
-        if (!reported_pcm) {
-            ESP_LOGI(TAG, "Received decoded phone audio");
-            reported_pcm = true;
         }
         if (format != last_format) {
             state = (pcm_resampler_t){0};
             last_format = format;
+            rate_trim = 0;
         }
-        /* Keep the buffer near its target as the phone and ESP32 clocks drift. */
+        /* The sample clock stays at the phone rate. Only trim small clock differences. */
         int target_trim = ((int)PCM_TARGET_BYTES - (int)queued) / 24;
         if (target_trim > MAX_RATE_TRIM_HZ) target_trim = MAX_RATE_TRIM_HZ;
         if (target_trim < -MAX_RATE_TRIM_HZ) target_trim = -MAX_RATE_TRIM_HZ;
         if (rate_trim < target_trim) ++rate_trim;
         if (rate_trim > target_trim) --rate_trim;
-        uint32_t output_rate = (uint32_t)((int)BLUETOOTH_LINK_RATE + rate_trim);
-        size_t frames = resample(&state, input, bytes / frame_bytes, channels, format >> 2,
-                                 output_rate, output);
-        if (!running) {
-            esp_err_t err = i2s_channel_enable(s_tx);
-            if (err != ESP_OK) {
-                if (!reported_error) {
-                    ESP_LOGW(TAG, "Could not enable I2S output: %s", esp_err_to_name(err));
-                    reported_error = true;
-                }
-                vTaskDelay(pdMS_TO_TICKS(20));
-                continue;
+        size_t frames = resample(&state, input, bytes / frame_bytes, channels, rate,
+                                 (uint32_t)((int)rate + rate_trim), output);
+        if (send_frame(++sequence, s_paired, rate, output, (uint16_t)frames)) {
+            if (!reported_audio) {
+                ESP_LOGI(TAG, "S3 acknowledged phone audio at %u Hz", rate);
+                reported_audio = true;
             }
-            running = true;
-        }
-        size_t written = 0;
-        esp_err_t err = i2s_channel_write(s_tx, output, frames * sizeof(int16_t) * 2, &written, 50);
-        bool active = err == ESP_OK && written > 0;
-        if (active && !reported_output) {
-            ESP_LOGI(TAG, "Sent phone audio over I2S to the S3");
-            reported_output = true;
-        } else if (!active && !reported_error) {
-            ESP_LOGW(TAG, "I2S output stalled: %s (%u bytes written). Check BCLK and WS.",
-                     esp_err_to_name(err), (unsigned)written);
-            reported_error = true;
+            reported_error = false;
+            primed = true;
+        } else {
+            if (!reported_error) {
+                ESP_LOGW(TAG, "Audio packet was not acknowledged by the S3");
+                reported_error = true;
+            }
+            primed = false;
         }
     }
 }
@@ -260,30 +266,11 @@ void app_main(void)
         .mode = GPIO_MODE_INPUT,
         .pull_down_en = GPIO_PULLDOWN_ENABLE,
     };
-    const gpio_config_t paired = {
-        .pin_bit_mask = UINT64_C(1) << BLUETOOTH_RECEIVER_PAIRED,
-        .mode = GPIO_MODE_OUTPUT,
-    };
     ESP_ERROR_CHECK(gpio_config(&gate));
-    ESP_ERROR_CHECK(gpio_config(&paired));
-    ESP_ERROR_CHECK(gpio_set_level(BLUETOOTH_RECEIVER_PAIRED, 0));
+    ESP_ERROR_CHECK(bluetooth_uart_init(BLUETOOTH_RECEIVER_TX, BLUETOOTH_RECEIVER_RX, 512));
     s_pcm = xStreamBufferCreate(PCM_BUFFER_BYTES, 512);
     s_peer = xQueueCreate(1, sizeof(bluetooth_peer_t));
     ESP_ERROR_CHECK(s_pcm && s_peer ? ESP_OK : ESP_ERR_NO_MEM);
-
-    i2s_chan_config_t channel = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_SLAVE);
-    channel.auto_clear_after_cb = true;
-    const i2s_std_config_t stream = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(BLUETOOTH_LINK_RATE),
-        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
-        .gpio_cfg = {
-            .mclk = I2S_GPIO_UNUSED, .bclk = BLUETOOTH_RECEIVER_BCLK,
-            .ws = BLUETOOTH_RECEIVER_WS, .dout = BLUETOOTH_RECEIVER_DOUT,
-            .din = I2S_GPIO_UNUSED,
-        },
-    };
-    ESP_ERROR_CHECK(i2s_new_channel(&channel, &s_tx, NULL));
-    ESP_ERROR_CHECK(i2s_channel_init_std_mode(s_tx, &stream));
 
     ESP_ERROR_CHECK(esp_bt_controller_mem_release(ESP_BT_MODE_BLE));
     esp_bt_controller_config_t controller = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
@@ -300,7 +287,5 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_a2d_sink_register_data_callback(on_pcm));
     ESP_ERROR_CHECK(xTaskCreate(output_task, "bt_audio", 4096, NULL, 5, NULL) == pdPASS ?
                     ESP_OK : ESP_ERR_NO_MEM);
-    ESP_LOGI(TAG, "Clock inputs: BCLK GPIO%d, WS GPIO%d",
-             BLUETOOTH_RECEIVER_BCLK, BLUETOOTH_RECEIVER_WS);
     ESP_LOGI(TAG, "Ready. Select Bluetooth In on the S3 to enable pairing.");
 }

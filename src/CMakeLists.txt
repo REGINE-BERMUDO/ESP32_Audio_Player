@@ -3,7 +3,7 @@
 
 if(POCKET_BT_RECEIVER)
     idf_component_register(SRCS "bluetooth_receiver.c"
-                           REQUIRES bt nvs_flash esp_driver_i2s esp_driver_gpio)
+                           REQUIRES bt nvs_flash esp_driver_uart esp_driver_gpio)
     return()
 endif()
 
@@ -19,6 +19,7 @@ idf_component_register(
     esp_driver_spi
     esp_driver_sdspi
     esp_driver_i2s
+    esp_driver_uart
     esp_driver_gpio
     esp_driver_i2c
     esp_lcd

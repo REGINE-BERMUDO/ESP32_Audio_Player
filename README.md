@@ -66,31 +66,30 @@ for firmware logs if your board exposes it separately.
 
 ### Bluetooth In
 
-Upload both firmware profiles before adding any wires between the boards.
-The WROOM's Bluetooth firmware configures G32 and G25 as clock inputs.
+Upload both firmware profiles before connecting the boards. The Bluetooth link
+sends checked PCM audio and pairing status over a dedicated UART.
 
 ```powershell
 pio run -e esp32_bt_receiver -t upload --upload-port COM3
-pio run -e esp32s3 -t upload --upload-port COM10
+pio run -e esp32s3 -t upload --upload-port COM8
 ```
 
-COM3 and COM10 are the WROOM and S3 UART port numbers on the demo laptop.
-Check `pio device list` if Windows assigns different ports.
+COM3 is the WROOM and COM8 is the S3 on the demo laptop. Close the USB Library
+bridge before uploading to COM8. Check `pio device list` if the ports change.
 
 Unplug both boards and add these connections. Keep the amplifier's BCLK,
 LRC and DIN on the S3 and its VIN on the WROOM's V5.
 
 | ESP32-S3 | ESP32-WROOM | Signal direction |
 | --- | --- | --- |
-| GPIO7 | G32 | Bluetooth bit clock from S3 |
-| GPIO15 | G25 | Bluetooth frame clock from S3 |
-| GPIO17 | G26 | Audio data from WROOM |
+| GPIO7 | G32 | Acknowledgements from S3 |
+| GPIO17 | G26 | Audio and pairing status from WROOM |
 | GPIO18 | G13 | Receiver enable from S3 |
-| GPIO16 | G14 | Phone paired signal from WROOM |
 | GND | GND | Shared ground |
 
-Keep the Bluetooth clock jumpers on GPIO7 and GPIO15. The amplifier gets its
-own clocks from GPIO4 and GPIO5.
+Remove the old jumpers from GPIO15 to G25 and GPIO16 to G14 before upgrading
+from the clocked Bluetooth link. The amplifier gets its clocks from GPIO4
+and GPIO5.
 
 Power both boards over USB. Select **BT IN** on the OLED, pair your phone
 with **Pocket Player** in Bluetooth settings, and play a song from the phone.
