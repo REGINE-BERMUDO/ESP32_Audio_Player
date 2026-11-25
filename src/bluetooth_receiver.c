@@ -20,6 +20,7 @@
 #define PCM_BUFFER_BYTES (32 * 1024)
 #define PCM_PREROLL_BYTES (4 * 1024)
 #define PCM_TARGET_BYTES (6 * 1024)
+#define PCM_TRIM_DEADBAND_BYTES (2 * 1024)
 #define MAX_RATE_TRIM_HZ 120
 
 typedef struct {
@@ -39,6 +40,7 @@ static QueueHandle_t s_peer;
 static atomic_bool s_enabled;
 static atomic_bool s_paired;
 static atomic_bool s_streaming;
+static atomic_uint s_dropped_pcm_blocks;
 /* Packed so the audio task reads a rate and its matching channel count together. */
 static atomic_uint s_format = (44100u << 2) | 2u;
 
@@ -92,15 +94,49 @@ static void on_pcm(const uint8_t *data, uint32_t size)
 {
     /* Keep the Bluetooth callback nonblocking and preserve whole PCM frames. */
     size_t frame_bytes = (s_format & 3u) * sizeof(int16_t);
-    if (s_enabled && s_streaming && size % frame_bytes == 0 &&
-        xStreamBufferSpacesAvailable(s_pcm) >= size) {
-        xStreamBufferSend(s_pcm, data, size, 0);
+    if (s_enabled && s_streaming) {
+        if (size % frame_bytes || xStreamBufferSpacesAvailable(s_pcm) < size) {
+            atomic_fetch_add(&s_dropped_pcm_blocks, 1);
+        } else {
+            xStreamBufferSend(s_pcm, data, size, 0);
+        }
     }
+}
+
+static int trim_for_queue(size_t queued)
+{
+    int error = (int)PCM_TARGET_BYTES - (int)queued;
+    if (error > PCM_TRIM_DEADBAND_BYTES) {
+        error -= PCM_TRIM_DEADBAND_BYTES;
+    } else if (error < -PCM_TRIM_DEADBAND_BYTES) {
+        error += PCM_TRIM_DEADBAND_BYTES;
+    } else {
+        return 0;
+    }
+    int trim = error / 24;
+    if (trim > MAX_RATE_TRIM_HZ) return MAX_RATE_TRIM_HZ;
+    if (trim < -MAX_RATE_TRIM_HZ) return -MAX_RATE_TRIM_HZ;
+    return trim;
 }
 
 static size_t resample(pcm_resampler_t *state, const int16_t *input, size_t frames,
                        unsigned channels, uint32_t rate, uint32_t output_rate, int16_t *output)
 {
+    if (frames == 0) return 0;
+    if (rate == output_rate) {
+        /* At the nominal clock rate preserve decoded samples exactly. */
+        if (channels == 2) {
+            memcpy(output, input, bluetooth_pcm_bytes(frames));
+        } else {
+            for (size_t i = 0; i < frames; ++i) {
+                output[2 * i] = output[2 * i + 1] = input[i];
+            }
+        }
+        memcpy(state->previous, output + (frames - 1) * 2, sizeof(state->previous));
+        state->have_previous = true;
+        state->phase = 0;
+        return frames;
+    }
     size_t produced = 0;
     for (size_t i = 0; i < frames; ++i) {
         const int16_t left = input[i * channels];
@@ -182,6 +218,7 @@ static void output_task(void *arg)
     bool reported_error = false;
     int rate_trim = 0;
     TickType_t last_status = 0;
+    TickType_t last_diagnostics = 0;
 
     for (;;) {
         bool enabled = gpio_get_level(BLUETOOTH_RECEIVER_ENABLE);
@@ -202,6 +239,14 @@ static void output_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
+        TickType_t now = xTaskGetTickCount();
+        if (now - last_diagnostics >= pdMS_TO_TICKS(2000)) {
+            last_diagnostics = now;
+            unsigned dropped = atomic_exchange(&s_dropped_pcm_blocks, 0);
+            if (dropped) {
+                ESP_LOGW(TAG, "Dropped %u decoded PCM block(s) before UART", dropped);
+            }
+        }
 
         unsigned format = s_format;
         unsigned channels = format & 3u;
@@ -209,7 +254,6 @@ static void output_task(void *arg)
         size_t frame_bytes = channels * sizeof(int16_t);
         size_t queued = xStreamBufferBytesAvailable(s_pcm);
         if (!s_streaming || (!primed && queued < PCM_PREROLL_BYTES)) {
-            TickType_t now = xTaskGetTickCount();
             if (now - last_status >= pdMS_TO_TICKS(100)) {
                 last_status = now;
                 if (send_frame(++sequence, s_paired, 0, NULL, 0)) {
@@ -235,9 +279,7 @@ static void output_task(void *arg)
             rate_trim = 0;
         }
         /* The sample clock stays at the phone rate. Only trim small clock differences. */
-        int target_trim = ((int)PCM_TARGET_BYTES - (int)queued) / 24;
-        if (target_trim > MAX_RATE_TRIM_HZ) target_trim = MAX_RATE_TRIM_HZ;
-        if (target_trim < -MAX_RATE_TRIM_HZ) target_trim = -MAX_RATE_TRIM_HZ;
+        int target_trim = trim_for_queue(queued);
         if (rate_trim < target_trim) ++rate_trim;
         if (rate_trim > target_trim) --rate_trim;
         size_t frames = resample(&state, input, bytes / frame_bytes, channels, rate,
