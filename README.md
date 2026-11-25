@@ -25,8 +25,7 @@ shared ground. Each ESP32 uses its own USB cable.
 1. Upload the firmware with `pio run -e esp32s3 -t upload`.
 2. Hold Middle for about one second to cycle **CLOUD → SPIFFS → USB → BT IN → CLOUD**.
    The OLED appends `V` for volume controls or `T` for track controls. Double-click
-   Middle to switch between those controls. All modes use the same volume curve,
-   with about 3 dB of headroom at the highest setting.
+   Middle to switch between those controls. All modes use the same volume curve.
 3. Power-cycle with Wi-Fi unavailable, then select **SPIFFS**. Verify that a local
    track plays through to the next one. Select **USB** to try the laptop library
    with the bridge running.

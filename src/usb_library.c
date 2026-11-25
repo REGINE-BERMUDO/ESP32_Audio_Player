@@ -84,7 +84,8 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
         s_status = status;
         return -1;
     }
-    const TickType_t timeout = pdMS_TO_TICKS(slot == 0 ? 150 : 250);
+    /* A live catalog poll must yield quickly to the audio reader. */
+    const TickType_t timeout = pdMS_TO_TICKS(slot != 0 ? 250 : offset == 2 ? 40 : 150);
     const usb_request_t request = { {'P', 'P', 'L', 'Q'}, ++s_sequence, slot, offset };
     if (usb_serial_jtag_write_bytes(&request, sizeof(request), timeout) != (int)sizeof(request)) {
         s_status = USB_LIBRARY_WAIT_BRIDGE;

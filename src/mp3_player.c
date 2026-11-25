@@ -96,7 +96,7 @@ typedef struct {
 
 static i2s_chan_handle_t s_tx;
 #if CONFIG_IDF_TARGET_ESP32S3
-static bool s_bluetooth_link_ready;
+static bool s_bluetooth_enable_ready;
 static atomic_bool s_bluetooth_is_paired;
 static atomic_bool s_bluetooth_has_audio;
 #endif
@@ -164,12 +164,9 @@ esp_err_t mp3_player_init(gpio_num_t bclk, gpio_num_t ws, gpio_num_t dout)
     if (err == ESP_OK) {
         err = gpio_set_level(BLUETOOTH_S3_ENABLE, 0);
     }
-    if (err == ESP_OK) {
-        err = bluetooth_uart_init(BLUETOOTH_S3_TX, BLUETOOTH_S3_RX, 4096);
-    }
-    s_bluetooth_link_ready = err == ESP_OK;
-    if (!s_bluetooth_link_ready) {
-        ESP_LOGW(TAG, "Bluetooth input unavailable: %s", esp_err_to_name(err));
+    s_bluetooth_enable_ready = err == ESP_OK;
+    if (!s_bluetooth_enable_ready) {
+        ESP_LOGW(TAG, "Bluetooth enable pin unavailable: %s", esp_err_to_name(err));
     }
 #endif
 
@@ -318,18 +315,6 @@ static int ramp_gain(int gain, int target, int step)
     return target;
 }
 
-/* Keep low settings linear and leave about 3 dB of headroom at the top. */
-static int speaker_target_gain(mp3_volume_state_t volume)
-{
-    if (volume.muted) {
-        return 0;
-    }
-    if (volume.percent <= 50) {
-        return volume.percent * GAIN_FULL_SCALE / 100;
-    }
-    return GAIN_FULL_SCALE / 2 + (volume.percent - 50) * GAIN_FULL_SCALE / 250;
-}
-
 /* Smooth volume changes before sending the stereo samples to the I2S DMA ring. */
 static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
 {
@@ -339,7 +324,7 @@ static esp_err_t write_pcm(const int16_t *pcm, int frames, int ch)
     }
 
     mp3_volume_state_t volume = mp3_player_get_volume_state();
-    const int target = speaker_target_gain(volume);
+    const int target = volume.muted ? 0 : (volume.percent * GAIN_FULL_SCALE) / 100;
     const int step = GAIN_FULL_SCALE * 1000 / (s_rate * GAIN_RAMP_MS);
     int gain = s_pcm_gain;
     for (int i = 0; i < frames; i++) {
@@ -758,6 +743,7 @@ static bool bluetooth_read_frame(bluetooth_frame_t *header, int16_t *pcm)
 typedef struct {
     uint16_t rate;
     uint16_t frames;
+    bool discontinuity;
     int16_t pcm[BLUETOOTH_MAX_FRAMES * BLUETOOTH_CHANNELS];
 } bluetooth_audio_block_t;
 
@@ -791,6 +777,7 @@ static void bluetooth_uart_task(void *arg)
             if (header.frames) {
                 block.rate = header.rate;
                 block.frames = header.frames;
+                block.discontinuity = have_sequence && header.sequence != (uint8_t)(last_sequence + 1);
                 /* Acknowledge only when there is room to keep the verified packet. */
                 if (xQueueSend(link->pcm_queue, &block, pdMS_TO_TICKS(20)) != pdPASS) {
                     continue;
@@ -808,12 +795,30 @@ static void bluetooth_uart_task(void *arg)
     vTaskDelete(NULL);
 }
 
+static void bluetooth_blend_gap(bluetooth_audio_block_t *block, const int16_t previous[2])
+{
+    /* Bridge missing packets with a short blend instead of a sharp waveform jump. */
+    size_t length = block->rate / 500;
+    if (length > block->frames) {
+        length = block->frames;
+    }
+    for (size_t i = 0; i < length; ++i) {
+        int weight = (int)i + 1;
+        for (size_t ch = 0; ch < BLUETOOTH_CHANNELS; ++ch) {
+            int16_t *sample = &block->pcm[i * BLUETOOTH_CHANNELS + ch];
+            *sample = (int16_t)((previous[ch] * ((int)length - weight) + *sample * weight) /
+                                (int)length);
+        }
+    }
+}
+
 static esp_err_t bluetooth_play_buffered(bluetooth_playback_t *link)
 {
     bluetooth_audio_block_t block;
     static const int16_t silence[DMA_FRAME_NUM];
     bool primed = false;
     bool reported_audio = false;
+    int16_t previous[BLUETOOTH_CHANNELS] = {0};
     unsigned underruns = 0;
     esp_err_t err = ESP_OK;
 
@@ -824,8 +829,13 @@ static esp_err_t bluetooth_play_buffered(bluetooth_playback_t *link)
             continue;
         }
         if (xQueueReceive(link->pcm_queue, &block, pdMS_TO_TICKS(20)) != pdPASS) {
+            if (primed && link->remote_streaming &&
+                esp_timer_get_time() - s_last_pcm_write_us < dma_tail_us() / 2) {
+                /* Short UART gaps can still be covered by the speaker DMA queue. */
+                continue;
+            }
             if (primed && link->remote_streaming && ++underruns == 1) {
-                ESP_LOGW(TAG, "Bluetooth audio queue ran dry");
+                ESP_LOGW(TAG, "Bluetooth playback needed to refill");
             }
             primed = false;
             s_bluetooth_has_audio = false;
@@ -839,11 +849,15 @@ static esp_err_t bluetooth_play_buffered(bluetooth_playback_t *link)
             s_pcm_gain = 0;
         }
         if (err == ESP_OK) {
+            if (primed && !prime_output && block.discontinuity) {
+                bluetooth_blend_gap(&block, previous);
+            }
             err = write_pcm(block.pcm, block.frames, BLUETOOTH_CHANNELS);
         }
         if (err == ESP_OK) {
             primed = true;
             s_bluetooth_has_audio = true;
+            memcpy(previous, &block.pcm[(block.frames - 1) * BLUETOOTH_CHANNELS], sizeof(previous));
             if (!reported_audio) {
                 ESP_LOGI(TAG, "Playing verified stereo Bluetooth PCM at %u Hz", (unsigned)block.rate);
                 reported_audio = true;
@@ -863,14 +877,17 @@ static void bluetooth_audio_task(void *arg)
     bool reader_started = false;
     esp_err_t err = ESP_ERR_NO_MEM;
     if (link.pcm_queue && link.reader_done && !s_stop) {
-        uart_flush_input(BLUETOOTH_UART);
-        if (xTaskCreatePinnedToCore(bluetooth_uart_task, "bt_uart", READER_STACK_BYTES, &link,
+        err = bluetooth_uart_init(BLUETOOTH_S3_TX, BLUETOOTH_S3_RX, 4096);
+        if (err == ESP_OK &&
+            xTaskCreatePinnedToCore(bluetooth_uart_task, "bt_uart", READER_STACK_BYTES, &link,
                                    READER_PRIO, NULL, READER_CORE) == pdPASS) {
             reader_started = true;
             gpio_set_level(BLUETOOTH_S3_ENABLE, 1);
             ESP_LOGI(TAG, "Bluetooth In ready on UART (RX GPIO%d, TX GPIO%d)",
                      BLUETOOTH_S3_RX, BLUETOOTH_S3_TX);
             err = bluetooth_play_buffered(&link);
+        } else if (err == ESP_OK) {
+            err = ESP_ERR_NO_MEM;
         }
     }
     gpio_set_level(BLUETOOTH_S3_ENABLE, 0);
@@ -878,6 +895,11 @@ static void bluetooth_audio_task(void *arg)
         link.stop = true;
         xSemaphoreTake(link.reader_done, portMAX_DELAY);
     }
+    if (uart_is_driver_installed(BLUETOOTH_UART)) {
+        uart_driver_delete(BLUETOOTH_UART);
+    }
+    gpio_reset_pin(BLUETOOTH_S3_TX);
+    gpio_reset_pin(BLUETOOTH_S3_RX);
     if (link.pcm_queue) vQueueDelete(link.pcm_queue);
     if (link.reader_done) vSemaphoreDelete(link.reader_done);
     s_bluetooth_has_audio = false;
@@ -894,7 +916,7 @@ static void bluetooth_audio_task(void *arg)
 esp_err_t mp3_player_start_bluetooth(void)
 {
 #if CONFIG_IDF_TARGET_ESP32S3
-    if (!s_bluetooth_link_ready || s_playing) {
+    if (!s_bluetooth_enable_ready || s_playing) {
         return ESP_ERR_INVALID_STATE;
     }
     s_stop = false;
