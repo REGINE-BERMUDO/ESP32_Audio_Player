@@ -1,6 +1,7 @@
 """Serve a folder of MP3s over Pocket Player's ESP32-S3 native USB port."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 import struct
@@ -14,6 +15,7 @@ BLOCK_SIZE = 4096
 NUMBERED_TRACKS = 7
 TRACK_COUNT = 16
 TITLE_BYTES = 64
+CATALOG_WITH_LENGTH = (3, 4)
 NATIVE_USB_ID = (0x303A, 0x1001)
 DEFAULT_LIBRARY = Path(__file__).resolve().parents[1] / "usb-music"
 
@@ -90,6 +92,94 @@ def id3_title(stream, file_size):
     return ""
 
 
+def mp3_frame(data, offset):
+    header = int.from_bytes(data[offset:offset + 4], "big")
+    version = (header >> 19) & 3
+    layer = (header >> 17) & 3
+    bitrate_index = (header >> 12) & 15
+    rate_index = (header >> 10) & 3
+    if header >> 21 != 0x7ff or version == 1 or layer != 1 or not 1 <= bitrate_index <= 14 or rate_index == 3:
+        return None
+    mpeg1 = version == 3
+    rates = (44100, 48000, 32000)
+    rate = rates[rate_index] >> {3: 0, 2: 1, 0: 2}[version]
+    bitrates = (32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320) if mpeg1 else (
+                8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
+    samples = 1152 if mpeg1 else 576
+    size = (samples // 8) * bitrates[bitrate_index - 1] * 1000 // rate + ((header >> 9) & 1)
+    mono = ((header >> 6) & 3) == 3
+    side_info = (17 if mono else 32) if mpeg1 else (9 if mono else 17)
+    return size, samples, rate, 4 + side_info, 2 if not (header & (1 << 16)) else 0
+
+
+def duration_hint(stream):
+    """Use the MP3 frame count when available and estimate unindexed tracks immediately."""
+    start, length = audio_bounds(stream)
+    end = start + length
+    if length >= 128:
+        stream.seek(end - 128)
+        if stream.read(3) == b"TAG":
+            end -= 128
+    stream.seek(start)
+    probe = stream.read(min(16384, end - start))
+    offset = probe.find(b"\xff")
+    while 0 <= offset <= len(probe) - 4:
+        frame = mp3_frame(probe, offset)
+        if not frame:
+            offset = probe.find(b"\xff", offset + 1)
+            continue
+        size, samples, rate, xing_offset, crc_bytes = frame
+        next_offset = offset + size
+        after = mp3_frame(probe, next_offset) if next_offset + 4 <= len(probe) else None
+        if (not after or after[2] != rate) and start + next_offset != end:
+            offset = probe.find(b"\xff", offset + 1)
+            continue
+        for marker_offset in {xing_offset, xing_offset + crc_bytes}:
+            marker = offset + marker_offset
+            if marker + 12 <= next_offset and probe[marker:marker + 4] in (b"Xing", b"Info"):
+                flags = int.from_bytes(probe[marker + 4:marker + 8], "big")
+                count = int.from_bytes(probe[marker + 8:marker + 12], "big")
+                if flags & 1 and 0 < count <= length // 24:
+                    return count * samples * 1000 // rate, None
+        marker = offset + 36
+        if marker + 18 <= next_offset and probe[marker:marker + 4] == b"VBRI":
+            count = int.from_bytes(probe[marker + 14:marker + 18], "big")
+            if 0 < count <= length // 24:
+                return count * samples * 1000 // rate, None
+        bytes_scanned = size
+        frame_count = 1
+        position = next_offset
+        while position + 4 <= len(probe):
+            after = mp3_frame(probe, position)
+            if not after or after[2] != rate:
+                break
+            position += after[0]
+            bytes_scanned += after[0]
+            frame_count += 1
+        playing_bytes = end - start - offset
+        estimate = playing_bytes * frame_count * samples * 1000 // (bytes_scanned * rate)
+        return estimate, (start + offset, end, rate)
+    return 0, None
+
+
+def count_duration(path, bounds):
+    """Refine an unindexed duration off the bridge's serial request path."""
+    position, end, rate = bounds
+    samples = 0
+    try:
+        with path.open("rb") as stream:
+            while position + 4 <= end:
+                stream.seek(position)
+                frame = mp3_frame(stream.read(4), 0)
+                if not frame or frame[2] != rate or position + frame[0] > end:
+                    return None
+                position += frame[0]
+                samples += frame[1]
+    except OSError:
+        return None
+    return samples * 1000 // rate if position == end else None
+
+
 def scan_folder(folder, previous, active_slot=None):
     paths = []
     for path in folder.iterdir():
@@ -118,17 +208,25 @@ def scan_folder(folder, previous, active_slot=None):
     return files
 
 
-def catalog_packet(files, titles_by_path):
+def catalog_packet(files, metadata, with_length):
     inventory = sum(1 << (slot - 1) for slot in files)
     titles = bytearray((TRACK_COUNT - NUMBERED_TRACKS) * TITLE_BYTES)
     for slot, path in files.items():
         if slot > NUMBERED_TRACKS:
-            cached = titles_by_path.get(path)
+            cached = metadata.get(path)
             title = cached[1] if cached else path.stem
             title = title.encode("utf-8")[:TITLE_BYTES - 1].decode("utf-8", "ignore").encode("utf-8")
             start = (slot - NUMBERED_TRACKS - 1) * TITLE_BYTES
             titles[start:start + len(title)] = title
-    return struct.pack("<H", inventory) + titles
+    packet = struct.pack("<H", inventory) + titles
+    if with_length:
+        durations = [0] * TRACK_COUNT
+        for slot, path in files.items():
+            cached = metadata.get(path)
+            if cached:
+                durations[slot - 1] = min(cached[2], 0xffffffff)
+        packet += struct.pack("<16I", *durations)
+    return packet
 
 
 class MusicSession:
@@ -137,7 +235,8 @@ class MusicSession:
     def __init__(self, folder):
         self.folder = folder
         self.files = {}
-        self.titles = {}
+        self.metadata = {}
+        self.duration_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="usb-duration")
         self.stream = None
         self.slot = None
 
@@ -146,6 +245,7 @@ class MusicSession:
 
     def __exit__(self, *exception):
         self.close_stream()
+        self.duration_worker.shutdown(wait=False, cancel_futures=True)
 
     def close_stream(self):
         if self.stream is not None:
@@ -154,9 +254,9 @@ class MusicSession:
         self.slot = None
 
     def catalog(self, offset):
-        if offset not in (0, 1, 2):
+        if offset not in (0, 1, 2, *CATALOG_WITH_LENGTH):
             raise ValueError("Unknown catalog format")
-        if offset != 2:
+        if offset not in (2, 4):
             self.close_stream()
         try:
             files = scan_folder(self.folder, self.files, active_slot=self.slot)
@@ -167,24 +267,36 @@ class MusicSession:
         self.files = files
         if offset == 0:
             return bytes([sum(1 << (slot - 1) for slot in files if slot <= NUMBERED_TRACKS)])
-        titles = {}
+        with_length = offset in CATALOG_WITH_LENGTH
+        metadata = {}
         for slot, path in files.items():
-            if slot <= NUMBERED_TRACKS:
+            if not with_length and slot <= NUMBERED_TRACKS:
                 continue
             try:
                 info = path.stat()
                 stamp = (info.st_size, info.st_mtime_ns)
-                cached = self.titles.get(path)
+                cached = self.metadata.get(path)
                 if cached and cached[0] == stamp:
-                    titles[path] = cached
+                    _, title, length, pending = cached
+                    if pending and pending.done():
+                        length = pending.result() or length
+                        pending = None
+                    metadata[path] = (stamp, title, length, pending)
                     continue
+                if cached and cached[3]:
+                    cached[3].cancel()
                 with path.open("rb") as stream:
                     title = id3_title(stream, info.st_size)
-                titles[path] = (stamp, " ".join(title.split()) or path.stem)
+                    length, bounds = duration_hint(stream)
+                pending = self.duration_worker.submit(count_duration, path, bounds) if bounds else None
+                metadata[path] = (stamp, " ".join(title.split()) or path.stem, length, pending)
             except OSError:
                 pass
-        self.titles = titles
-        return catalog_packet(files, titles)
+        for path, cached in self.metadata.items():
+            if path not in metadata and cached[3]:
+                cached[3].cancel()
+        self.metadata = metadata
+        return catalog_packet(files, metadata, with_length)
 
     def read(self, slot, offset):
         if slot not in self.files:

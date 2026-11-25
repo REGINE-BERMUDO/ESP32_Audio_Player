@@ -31,9 +31,12 @@ _Static_assert(sizeof(usb_request_t) == 16 && sizeof(usb_reply_t) == 12, "USB pa
 static uint32_t s_sequence;
 static atomic_int s_status = USB_LIBRARY_UNAVAILABLE;
 static atomic_uint s_tracks;
-static bool s_live_catalog_supported;
+static uint32_t s_live_catalog_opcode;
 enum { USB_EXCHANGE_FAILED = -1, USB_REQUEST_REJECTED = -2 };
 static char s_titles[PLAYER_TRACK_LIMIT - PLAYER_NUMBERED_TRACKS][PLAYER_TITLE_BYTES];
+static uint32_t s_durations[PLAYER_TRACK_LIMIT];
+#define USB_CATALOG_TITLES_SIZE (2 + sizeof(s_titles))
+#define USB_CATALOG_FULL_SIZE (USB_CATALOG_TITLES_SIZE + sizeof(s_durations))
 static portMUX_TYPE s_catalog_lock = portMUX_INITIALIZER_UNLOCKED;
 
 usb_library_status_t usb_library_status(void)
@@ -85,7 +88,7 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
         return -1;
     }
     /* A live catalog poll must yield quickly to the audio reader. */
-    const TickType_t timeout = pdMS_TO_TICKS(slot != 0 ? 250 : offset == 2 ? 40 : 150);
+    const TickType_t timeout = pdMS_TO_TICKS(slot != 0 ? 250 : (offset == 2 || offset == 4) ? 40 : 150);
     const usb_request_t request = { {'P', 'P', 'L', 'Q'}, ++s_sequence, slot, offset };
     if (usb_serial_jtag_write_bytes(&request, sizeof(request), timeout) != (int)sizeof(request)) {
         s_status = USB_LIBRARY_WAIT_BRIDGE;
@@ -133,12 +136,21 @@ static int exchange(unsigned slot, uint32_t offset, uint8_t *buffer, size_t capa
     return -1;
 }
 
-static void publish_catalog(const uint8_t *catalog)
+static void publish_catalog(const uint8_t *catalog, size_t size)
 {
     portENTER_CRITICAL(&s_catalog_lock);
-    memcpy(s_titles, catalog + 2, sizeof(s_titles));
+    if (size >= USB_CATALOG_TITLES_SIZE) {
+        memcpy(s_titles, catalog + 2, sizeof(s_titles));
+    } else {
+        memset(s_titles, 0, sizeof(s_titles));
+    }
+    if (size >= USB_CATALOG_FULL_SIZE) {
+        memcpy(s_durations, catalog + USB_CATALOG_TITLES_SIZE, sizeof(s_durations));
+    } else {
+        memset(s_durations, 0, sizeof(s_durations));
+    }
     portEXIT_CRITICAL(&s_catalog_lock);
-    s_tracks = catalog[0] | ((uint32_t)catalog[1] << 8);
+    s_tracks = size >= 2 ? catalog[0] | ((uint32_t)catalog[1] << 8) : size == 1 ? catalog[0] & 0x7fu : 0;
 }
 
 uint32_t usb_library_cached_tracks(void)
@@ -148,15 +160,17 @@ uint32_t usb_library_cached_tracks(void)
 
 uint32_t usb_library_scan(void)
 {
-    uint8_t catalog[2 + sizeof(s_titles)];
-    int count = exchange(0, 1, catalog, sizeof(catalog));
-    s_live_catalog_supported = count == (int)sizeof(catalog);
-    if (count == (int)sizeof(catalog)) {
-        publish_catalog(catalog);
-    } else if (count == USB_REQUEST_REJECTED &&
-               exchange(0, 0, catalog, 1) == 1) {
-        /* Old bridge versions can still serve the seven numbered files. */
-        s_tracks = catalog[0] & 0x7fu;
+    uint8_t catalog[USB_CATALOG_FULL_SIZE];
+    int count = exchange(0, 3, catalog, sizeof(catalog));
+    if (count == USB_REQUEST_REJECTED) {
+        count = exchange(0, 1, catalog, sizeof(catalog));
+    }
+    s_live_catalog_opcode = 0;
+    if (count == (int)USB_CATALOG_FULL_SIZE || count == (int)USB_CATALOG_TITLES_SIZE) {
+        s_live_catalog_opcode = count == (int)USB_CATALOG_FULL_SIZE ? 4 : 2;
+        publish_catalog(catalog, count);
+    } else if (count == USB_REQUEST_REJECTED && exchange(0, 0, catalog, 1) == 1) {
+        publish_catalog(catalog, 1);
     } else {
         s_tracks = 0;
         return 0;
@@ -168,17 +182,29 @@ uint32_t usb_library_scan(void)
 
 void usb_library_refresh_active(void)
 {
-    if (!s_live_catalog_supported) {
+    if (!s_live_catalog_opcode) {
         return;
     }
-    uint8_t catalog[2 + sizeof(s_titles)];
-    /* The reader owns the USB exchange during playback. Opcode 2 keeps its file open. */
-    int count = exchange(0, 2, catalog, sizeof(catalog));
-    if (count == (int)sizeof(catalog)) {
-        publish_catalog(catalog);
+    uint8_t catalog[USB_CATALOG_FULL_SIZE];
+    /* The reader owns the USB exchange during playback. Live opcodes keep its file open. */
+    int count = exchange(0, s_live_catalog_opcode, catalog, sizeof(catalog));
+    size_t expected = s_live_catalog_opcode == 4 ? USB_CATALOG_FULL_SIZE : USB_CATALOG_TITLES_SIZE;
+    if (count == (int)expected) {
+        publish_catalog(catalog, expected);
     } else if (count == USB_REQUEST_REJECTED) {
-        s_live_catalog_supported = false;
+        s_live_catalog_opcode = 0;
     }
+}
+
+uint32_t usb_library_duration_ms(size_t index)
+{
+    if (index >= PLAYER_TRACK_LIMIT) {
+        return 0;
+    }
+    portENTER_CRITICAL(&s_catalog_lock);
+    uint32_t duration = s_durations[index];
+    portEXIT_CRITICAL(&s_catalog_lock);
+    return duration;
 }
 
 void usb_library_copy_title(size_t index, char *title, size_t size)
@@ -214,6 +240,7 @@ usb_library_status_t usb_library_status(void) { return USB_LIBRARY_UNAVAILABLE; 
 uint32_t usb_library_scan(void) { return 0; }
 void usb_library_refresh_active(void) {}
 uint32_t usb_library_cached_tracks(void) { return 0; }
+uint32_t usb_library_duration_ms(size_t index) { (void)index; return 0; }
 void usb_library_copy_title(size_t index, char *title, size_t size)
 {
     (void)index;

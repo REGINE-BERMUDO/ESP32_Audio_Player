@@ -146,12 +146,6 @@ static void update_track(player_source_t source, size_t index, const player_trac
     lv_obj_set_style_text_font(s_track, title_font, 0);
     update_label(s_track, title);
     update_label(s_artist, bluetooth ? "Pocket Player" : track ? track->artist : "");
-    if (track && track->duration_ms) {
-        update_time(s_duration, track->duration_ms);
-    } else {
-        update_label(s_duration, "--:--");
-    }
-
     for (unsigned y = 0; y < PLAYER_TRACK_ART_SIZE; y++) {
         for (unsigned x = 0; x < PLAYER_TRACK_ART_SIZE; x++) {
             bool lit = track && (track->artwork[y] & (UINT16_C(0x8000) >> x));
@@ -199,6 +193,15 @@ static void update_now_playing(lv_timer_t *timer)
     size_t index = bluetooth ? UI_BLUETOOTH_INDEX : player_source_track_index(tracks, position);
     const player_track_t *track = player_playlist_track(index);
     update_track(source, index, track);
+    uint32_t duration_ms = source == PLAYER_SOURCE_USB ? usb_library_duration_ms(index) : 0;
+    if (!duration_ms && track) {
+        duration_ms = track->duration_ms;
+    }
+    if (duration_ms) {
+        update_time(s_duration, duration_ms);
+    } else {
+        update_label(s_duration, "--:--");
+    }
     if (bluetooth != s_bluetooth_screen) {
         lv_obj_t *progress_objects[] = {s_elapsed, s_duration, s_progress_rail,
                                         s_progress_fill, s_progress_thumb};
@@ -221,7 +224,7 @@ static void update_now_playing(lv_timer_t *timer)
             s_elapsed_ms = info.elapsed_ms;
         }
     }
-    update_progress(s_elapsed_ms, track ? track->duration_ms : 0);
+    update_progress(s_elapsed_ms, duration_ms);
     char text[16];
     snprintf(text, sizeof(text), "%02u/%02u", tracks ? (unsigned)position + 1 : 0,
              (unsigned)__builtin_popcount(tracks));
