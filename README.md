@@ -67,7 +67,8 @@ for firmware logs if your board exposes it separately.
 ### Bluetooth In
 
 Upload both firmware profiles before connecting the boards. The Bluetooth link
-sends checked PCM audio and pairing status over a dedicated UART.
+sends checked stereo PCM and pairing status over a dedicated UART. The S3 buffers
+received audio before sending it through the same speaker output as local tracks.
 
 ```powershell
 pio run -e esp32_bt_receiver -t upload --upload-port COM3

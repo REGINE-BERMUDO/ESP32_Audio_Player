@@ -118,7 +118,8 @@ static size_t resample(pcm_resampler_t *state, const int16_t *input, size_t fram
                         fraction / output_rate);
             int32_t r = state->previous[1] + (int32_t)(((int64_t)right - state->previous[1]) *
                         fraction / output_rate);
-            output[produced] = (int16_t)((l + r) / 2);
+            output[2 * produced] = (int16_t)l;
+            output[2 * produced + 1] = (int16_t)r;
             ++produced;
         }
         state->previous[0] = left;
@@ -155,7 +156,7 @@ static bool send_frame(uint8_t sequence, bool paired, uint16_t rate,
     for (unsigned attempt = 0; attempt < 2; ++attempt) {
         if (!gpio_get_level(BLUETOOTH_RECEIVER_ENABLE)) return false;
         if (uart_write_bytes(BLUETOOTH_UART, &header, sizeof(header)) != sizeof(header)) return false;
-        size_t payload_bytes = frames * sizeof(*pcm);
+        size_t payload_bytes = bluetooth_pcm_bytes(frames);
         if (payload_bytes &&
             uart_write_bytes(BLUETOOTH_UART, pcm, payload_bytes) != (int)payload_bytes) return false;
         uint8_t ack[2];
@@ -172,7 +173,7 @@ static void output_task(void *arg)
 {
     (void)arg;
     static int16_t input[INPUT_FRAMES * 2];
-    static int16_t output[BLUETOOTH_MAX_FRAMES];
+    static int16_t output[BLUETOOTH_MAX_FRAMES * BLUETOOTH_CHANNELS];
     pcm_resampler_t state = {0};
     uint8_t sequence = 0;
     unsigned last_format = 0;
@@ -241,6 +242,7 @@ static void output_task(void *arg)
         if (rate_trim > target_trim) --rate_trim;
         size_t frames = resample(&state, input, bytes / frame_bytes, channels, rate,
                                  (uint32_t)((int)rate + rate_trim), output);
+        if (!frames) continue;
         if (send_frame(++sequence, s_paired, rate, output, (uint16_t)frames)) {
             if (!reported_audio) {
                 ESP_LOGI(TAG, "S3 acknowledged phone audio at %u Hz", rate);
