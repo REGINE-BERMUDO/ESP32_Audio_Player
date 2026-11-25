@@ -34,7 +34,7 @@ def audio_bounds(stream):
     return (start, end - start) if start < end else (0, end)
 
 
-def scan_folder(folder, previous):
+def scan_folder(folder, previous, active_slot=None):
     paths = []
     for path in folder.iterdir():
         try:
@@ -44,18 +44,18 @@ def scan_folder(folder, previous):
             continue
     paths.sort(key=lambda path: (path.name.casefold(), path.name))
     numbered = {f"track{slot:02}.mp3": slot for slot in range(1, NUMBERED_TRACKS + 1)}
-    files = {}
+    files = {active_slot: previous[active_slot]} if active_slot in previous else {}
     extra = []
     for path in paths:
         slot = numbered.get(path.name.lower())
         if slot is not None:
-            files[slot] = path
+            files.setdefault(slot, path)
         else:
             extra.append(path)
     remaining = set(extra)
     for slot, path in previous.items():
         if slot > NUMBERED_TRACKS and path in remaining:
-            files[slot] = path
+            files.setdefault(slot, path)
             remaining.remove(path)
     free = (slot for slot in range(NUMBERED_TRACKS + 1, TRACK_COUNT + 1) if slot not in files)
     files.update(zip(free, (path for path in extra if path in remaining)))
@@ -95,13 +95,14 @@ class MusicSession:
         self.slot = None
 
     def catalog(self, offset):
-        if offset not in (0, 1):
+        if offset not in (0, 1, 2):
             raise ValueError("Unknown catalog format")
-        self.close_stream()
+        if offset != 2:
+            self.close_stream()
         try:
-            files = scan_folder(self.folder, self.files)
+            files = scan_folder(self.folder, self.files, active_slot=self.slot)
         except FileNotFoundError:
-            files = {}
+            files = {self.slot: self.files[self.slot]} if self.slot in self.files else {}
         if files != self.files:
             print(f"S3 found {len(files)} track(s).", flush=True)
         self.files = files

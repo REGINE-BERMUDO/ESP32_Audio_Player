@@ -50,7 +50,7 @@ has PySerial installed.
 After installing this firmware, restart any already-running copy of the bridge
 once so it loads the updated script. You can then copy up to nine additional
 MP3s into `usb-music/` using their normal filenames. The player checks the folder
-while idle or between tracks and shows the filenames as titles.
+while idle, playing, or paused and shows the filenames as titles.
 
 ```powershell
 python tools/usb_library.py

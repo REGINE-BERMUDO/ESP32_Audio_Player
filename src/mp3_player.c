@@ -39,6 +39,7 @@ static const char *TAG = "mp3_player";
 #define HTTP_REFILL_BYTES (16 * 1024)
 #define USB_REFILL_BYTES (3 * USB_LIBRARY_BLOCK_SIZE)
 #define USB_RECONNECT_MS 5000
+#define USB_CATALOG_POLL_MS 1000
 #define READ_CHUNK_BYTES     4096
 #define HTTP_READ_CHUNK_BYTES 1024
 #define HTTP_TIMEOUT_MS      5000
@@ -437,8 +438,20 @@ static void reader_task(void *arg)
                                   : c->usb_slot ? USB_LIBRARY_BLOCK_SIZE : READ_CHUNK_BYTES;
     int64_t stalled_at_us = 0;
     bool resumed_without_data = false;
+    TickType_t last_usb_poll = xTaskGetTickCount();
 
     while (!c->stop && !s_stop) {
+        TickType_t now = xTaskGetTickCount();
+        if (c->usb_slot && now - last_usb_poll >= pdMS_TO_TICKS(USB_CATALOG_POLL_MS) &&
+            (c->eof || xStreamBufferBytesAvailable(c->sb) >= USB_REFILL_BYTES)) {
+            last_usb_poll = now;
+            usb_library_refresh_active();
+        }
+        if (c->eof) {
+            /* Even with the full track already buffered, USB can still refresh while paused. */
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
         if (xStreamBufferSpacesAvailable(c->sb) >= (size_t)chunk_bytes) {
             int n = read_source(c, chunk_bytes);
             if (c->stop || s_stop) {
@@ -477,6 +490,9 @@ static void reader_task(void *arg)
                 ESP_LOGE(TAG, "%s read failed (%d)", c->url ? "HTTPS" : c->usb_slot ? "USB" : "File", n);
             }
             c->eof = true;
+            if (c->usb_slot && n == 0) {
+                continue;
+            }
             break;
         }
         vTaskDelay(pdMS_TO_TICKS(10));

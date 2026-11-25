@@ -8,6 +8,7 @@
 #include "player_pins.h"
 #include "player_sources.h"
 #include "player_ui.h"
+#include "usb_library.h"
 #include "wifi_connection.h"
 
 #if __has_include("wifi_credentials.h")
@@ -70,6 +71,16 @@ static void run_playlist(void *arg)
         bool playing = mp3_player_is_playing();
         bool completed = !playing && mp3_player_take_completion() && !stopping;
         stopping = stopping && playing;
+
+        if (playing && !stopping && !source_changed && source == PLAYER_SOURCE_USB) {
+            uint32_t latest = usb_library_cached_tracks();
+            size_t index = player_source_track_index(tracks, selected);
+            if (latest != tracks && index != SIZE_MAX && (latest & (UINT32_C(1) << index))) {
+                tracks = latest;
+                selected = __builtin_popcount(tracks & ((UINT32_C(1) << index) - 1));
+                player_ui_select_source(source, tracks, selected);
+            }
+        }
 
         if (pressed && action == PLAYER_CHANGE_SOURCE) {
             if (playing && !stopping) {
