@@ -80,7 +80,7 @@ static void on_a2dp_event(esp_a2d_cb_event_t event, esp_a2d_cb_param_t *param)
         } else if (sbc->samp_freq & ESP_A2D_SBC_CIE_SF_32K) {
             rate = 32000;
         }
-        unsigned channels = sbc->ch_mode & ESP_A2D_SBC_CIE_CH_MODE_MONO ? 1 : 2;
+        unsigned channels = (sbc->ch_mode & ESP_A2D_SBC_CIE_CH_MODE_MONO) ? 1 : 2;
         s_format = (rate << 2) | channels;
         ESP_LOGI(TAG, "SBC: %lu Hz, %u channel(s)", (unsigned long)rate, channels);
         break;

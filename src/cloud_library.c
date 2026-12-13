@@ -67,7 +67,7 @@ static bool apply_catalog(const char *body)
 {
     cJSON *root = cJSON_ParseWithOpts(body, NULL, true);
     cJSON *tree = cJSON_GetObjectItemCaseSensitive(root, "tree");
-    cJSON *truncated = cJSON_GetObjectItemCaseSensitive(root, "truncated");
+    const cJSON *truncated = cJSON_GetObjectItemCaseSensitive(root, "truncated");
     if (!cJSON_IsArray(tree) || !cJSON_IsFalse(truncated)) {
         cJSON_Delete(root);
         return false;
