@@ -7,7 +7,7 @@
 ![PlatformIO build](https://img.shields.io/badge/PlatformIO-181818?logo=platformio&logoColor=white)
 ![LVGL 9.4 display](https://img.shields.io/badge/LVGL-9.4-181818)
 
-[Playback modes](#features) · [Wiring](#pin-configuration) · [Setup](#getting-started) · [Demo checklist](#functional-verification)
+[Playback modes](#features) · [Wiring](#pin-configuration) · [Setup](#getting-started) · [Verification](#unit-testing)
 
 ## Project Overview
 
@@ -165,17 +165,45 @@ pio run -e esp32s3 -t uploadfs
 
 Specify `--upload-port` for the corresponding board when both are connected. On the demo laptop, the Classic used COM3, the S3 USB-to-UART socket used COM10, and the S3 native USB socket used COM8. The `uploadfs` command replaces the S3 music partition with `data/`. Close any monitor or USB bridge using the selected port before uploading.
 
-## Running the Wokwi Simulation
-
-The repository documents a physical two-board build. It includes no Wokwi circuit or simulation recording. Figure 1 and the pin table document the hardware connections for the board demo.
-
 ## Unit Testing
 
-Local host checks covered mode switching, cancellation of pending reads, and PCM output comparisons using the same inputs. Those checks were run as development harnesses. This repository does not currently ship a repeatable PlatformIO unit-test suite.
+Run the USB bridge tests from the repository root on a computer with Python installed. The tests use synthetic MP3 headers and temporary folders, so they need neither music files nor connected boards.
+
+```powershell
+python -m unittest discover -s test -v
+```
+
+All 13 host tests passed. They cover tag parsing, audio offsets, duration estimation, reserved track slots, catalog updates, and UTF-8 title boundaries in the Python bridge. Physical output and firmware behavior are checked separately.
+
+<details>
+<summary>View unit-test output</summary>
+
+![Captured unittest output showing 13 USB bridge tests passed](docs/readme/unit-testing.png)
+
+</details>
 
 ## Static Code Analysis
 
-A completed `pio check` run and findings record are pending. The firmware build and flash verification are recorded separately below.
+Run Cppcheck through PlatformIO for both board profiles.
+
+```powershell
+pio check -e esp32s3 -e esp32_bt_receiver --skip-packages --src-filters "+<src/>" --fail-on-defect high
+```
+
+Both profiles passed the high-severity gate. The summary reported **0 high, 0 medium, and 135 low-severity findings** across the scanned source and LVGL files.
+
+| Finding | Interpretation or resolution |
+| --- | --- |
+| `clarifyCalculation` in the Bluetooth receiver | Parenthesized the SBC mono bitmask before the conditional expression. |
+| `constVariablePointer` in the Cloud catalog | Made the JSON flag pointer read-only. |
+| `unusedFunction` in firmware entry points and profile-specific code | ESP-IDF calls `app_main`. CMake selects different source files for the receiver and the player. These reports need to be interpreted in the context of the target build. |
+
+<details>
+<summary>View static-analysis summary</summary>
+
+![Captured PlatformIO Cppcheck summary for the ESP32-S3 and Classic receiver profiles](docs/readme/static-analysis.png)
+
+</details>
 
 ## Functional Verification
 
@@ -197,7 +225,7 @@ A completed `pio check` run and findings record are pending. The firmware build 
 
 ## Limitations
 
-Bluetooth requires the Classic receiver board. USB mode needs the laptop bridge running. Cloud requires Wi-Fi and the hosted files.
+Bluetooth requires the Classic receiver board. USB mode needs the laptop bridge running. Cloud requires Wi-Fi and the hosted files. The repository documents the physical setup and includes no Wokwi circuit.
 
 ## Future Improvements
 
