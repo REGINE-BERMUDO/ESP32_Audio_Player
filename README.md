@@ -1,192 +1,213 @@
-# Description
+# Pocket Player
 
-Pocket Player plays MP3s from the cloud, onboard flash, or a USB-connected laptop.
-Bluetooth In plays phone audio through the same wired speaker.
-A 128×64 OLED shows each song's title, artist, pixel artwork, playback progress,
-and volume.
+![Pocket Player concept illustration with two ESP32 boards, a display, three buttons and a speaker](docs/readme/pocket-player.png)
 
-## ESP32-S3 playback modes
+<sub>Concept illustration. See the pin table for the actual circuit.</sub>
 
-Use the `esp32s3` environment for the ESP32-S3-N16R8. Unplug USB before moving
-the signal wires. Connect the amplifier and OLED grounds to ESP32 ground.
+![ESP32-S3 hardware](https://img.shields.io/badge/ESP32--S3-181818?logo=espressif&logoColor=white)
+![ESP-IDF firmware](https://img.shields.io/badge/ESP--IDF-181818?logo=espressif&logoColor=white)
+![PlatformIO build](https://img.shields.io/badge/PlatformIO-181818?logo=platformio&logoColor=white)
+![LVGL 9.4 display](https://img.shields.io/badge/LVGL-9.4-181818)
 
-| Peripheral | Signal | ESP32-S3 pin |
+[Playback modes](#features) · [Wiring](#pin-configuration) · [Setup](#getting-started) · [Demo checklist](#functional-verification)
+
+## Project Overview
+
+Pocket Player extends our group's ESP32 MP3 player with onboard storage, Wi-Fi streaming, a laptop library, and Bluetooth audio. The ESP32-S3 runs playback, the OLED and the controls. An ESP32 Classic receives phone audio, and a MAX98357A drives the shared speaker.
+
+## Features
+
+| Playback mode | What it does |
+| --- | --- |
+| <img src="docs/readme/hard-drive.svg" width="22" alt=""> **SPIFFS** | Plays up to seven numbered MP3 files from onboard flash, offline. |
+| <img src="docs/readme/cloud.svg" width="22" alt=""> **Cloud** | Streams MP3s over HTTPS and refreshes the GitHub catalog in the background. |
+| <img src="docs/readme/usb.svg" width="22" alt=""> **USB Library** | Plays MP3s from a laptop through a Python bridge. The OLED displays available titles and durations. |
+| <img src="docs/readme/bluetooth.svg" width="22" alt=""> **Bluetooth In** | Plays audio from a paired phone and shows pairing and playback status. |
+
+The OLED shows the selected source, track information, playback progress, volume, and mute state where applicable. Double-click Middle to switch between track and volume controls. Hold Middle to cycle through playback sources.
+
+| Control mode | Left / Right | Middle tap |
 | --- | --- | --- |
-| MAX98357A | BCLK / LRC / DIN | GPIO4 / GPIO5 / GPIO6 |
-| SSD1306 | SDA / SCL | GPIO8 / GPIO9 |
-| Left / Middle / Right buttons | Other leg to GND | GPIO10 / GPIO11 / GPIO12 |
+| Track | Previous / next | Play, pause, or resume |
+| Volume | Decrease / increase by 1%, hold to repeat | Mute / unmute |
 
-Power the OLED from 3V3 and the MAX98357A from 5V. Wire the speaker across the
-amplifier's two speaker outputs. Keep GPIO19 and GPIO20 available for native USB.
-For the tested split-power setup, connect amplifier VIN to WROOM V5 and keep
-its three audio inputs on the S3. Connect both boards and the amplifier to a
-shared ground. Each ESP32 uses its own USB cable.
+Bluetooth track selection and transport stay on the phone.
 
-1. Upload the firmware with `pio run -e esp32s3 -t upload`.
-2. Hold Middle for about one second to cycle **CLOUD → SPIFFS → USB → BT IN → CLOUD**.
-   The OLED appends `V` for volume controls or `T` for track controls. Double-click
-   Middle to switch between those controls. All modes use the same volume curve.
-3. Power-cycle with Wi-Fi unavailable, then select **SPIFFS**. Verify that a local
-   track plays through to the next one. Select **USB** to try the laptop library
-   with the bridge running.
+## Learning Objectives
 
-### SPIFFS
+- Decode compressed MP3 frames into PCM and send audio over I²S.
+- Use FreeRTOS tasks and buffers to keep playback separate from input and display updates.
+- Integrate I²C, UART, native USB serial, Wi-Fi, and Classic Bluetooth in a physical prototype.
 
-Put the compressed local copies in `data/`. Use MP3 at 48 kbps mono and omit
-embedded cover art. Aim for about 9.6 MB total for the full seven-track library.
-Upload the music after the firmware with `pio run -e esp32s3 -t uploadfs`.
-This replaces the music partition. Reset the board if the files do not appear
-after upload.
+## System Architecture
 
-### USB library
-
-Put MP3 originals in `usb-music/`. Connect the S3's **native USB** port (often
-marked USB or OTG) to the laptop. The bridge finds this port automatically
-and reconnects if the cable is unplugged. During short dropouts the S3 retries
-the same position in the track. Run the bridge with a Python interpreter that
-has PySerial installed.
-
-After installing this firmware, restart any already-running copy of the bridge
-once so it loads the updated script. You can then copy up to nine additional
-MP3s into `usb-music/` using their normal filenames. The player checks the folder
-while idle, playing, or paused. Added tracks show the MP3 title tag when present
-and the filename when it is missing. USB track lengths appear on selection.
-Tracks without a frame-count header show an estimate while the bridge checks
-the audio frames in the background.
-
-```powershell
-python tools/usb_library.py
+```mermaid
+flowchart LR
+    Flash["SPIFFS flash"] --> Decode["S3 · minimp3"]
+    Cloud["GitHub · HTTPS"] --> Decode
+    USB["Laptop · USB bridge"] --> Decode
+    Phone["Phone · A2DP"] --> Classic["ESP32 Classic · SBC decoder"]
+    Classic -->|"UART · PCM"| Output["S3 · volume and PCM output"]
+    Decode --> Output
+    Output -->|"I²S"| Amp["MAX98357A"]
+    Amp --> Speaker["Speaker"]
 ```
 
-PlatformIO's Python environment includes PySerial. Close the bridge before
-uploading or opening another program on that COM port. Use the USB-to-UART port
-for firmware logs if your board exposes it separately.
+*Figure 1. The S3 decodes MP3s from three sources. Bluetooth arrives as PCM, and all sources share the same output stage.*
 
-| OLED message | What to do |
+## FreeRTOS Architecture
+
+Blocking reads and decoding run in separate tasks. The UI task owns LVGL and OLED updates. Catalog workers handle slow lookups off the controls task.
+
+## Hardware / Simulated Components
+
+| Hardware | Role |
 | --- | --- |
-| `CONNECT USB` | Connect the native USB socket with a data cable. |
-| `RUN BRIDGE` | Start the Python bridge and leave it open. |
-| `NO MP3S` | Put MP3s in `usb-music/`. |
+| ESP32-S3-N16R8 | Playback, Wi-Fi, SPIFFS, native USB, OLED and buttons |
+| ESP32-WROOM-32 | Classic Bluetooth A2DP receiver |
+| SSD1306 128×64 OLED | Monochrome playback and control feedback |
+| MAX98357A and wired speaker | I²S amplifier and audible output |
+| Three momentary buttons | Source selection, track navigation and volume |
 
-### Bluetooth In
+This is a physical adaptation of the Audio Player reference, which uses the ESP32-S3-BOX-Lite. The separate *Laboratory Activity 1* handout describes a Wokwi room monitor and buzzer. Its README structure informs this document.
 
-Upload both firmware profiles before connecting the boards. The Bluetooth link
-sends checked stereo PCM and pairing status over a dedicated UART. The S3 buffers
-received audio before sending it through the same speaker output as local tracks.
+## Pin Configuration
 
-```powershell
-pio run -e esp32_bt_receiver -t upload --upload-port COM3
-pio run -e esp32s3 -t upload --upload-port COM8
+Unplug both boards before wiring. Power each ESP32 from its own USB cable and join both grounds with the OLED and amplifier grounds.
+
+| Connection | ESP32-S3 | Other end |
+| --- | --- | --- |
+| Amplifier audio | GPIO4 / GPIO5 / GPIO6 | MAX98357A BCLK / LRC / DIN |
+| OLED data | GPIO8 / GPIO9 | SSD1306 SDA / SCL |
+| OLED power | 3V3 / GND | OLED VCC / GND |
+| Buttons | GPIO10 / GPIO11 / GPIO12 | Left / Middle / Right, each to GND |
+| UART acknowledgment | GPIO7 TX | WROOM GPIO32 RX |
+| UART audio and status | GPIO17 RX | WROOM GPIO26 TX |
+| Bluetooth enable | GPIO18 | WROOM GPIO13 |
+| Shared ground | GND | WROOM GND and amplifier GND |
+
+In the demonstrated split-power setup, **WROOM V5 feeds MAX98357A VIN**. Connect the speaker across the amplifier's two speaker terminals. Leave S3 GPIO19 and GPIO20 available for native USB.
+
+## Task Design
+
+| Task | Priority | Work and wait condition |
+| --- | ---: | --- |
+| `playlist` | 1 | Dispatches track and source commands, waits on the button queue |
+| `player_buttons` | 2 | Samples buttons on a 10 ms schedule using `xTaskDelayUntil()` |
+| `player_ui` | 3 | Runs LVGL and updates the OLED from playback snapshots |
+| `mp3_reader` | 5 | Reads compressed audio on core 0 and waits for buffer space |
+| `mp3_decoder` | 6 | Decodes on core 1 and waits for stream data or I²S capacity |
+| `cloud_catalog` / `usb_catalog` | 1 / 2 | Refreshes metadata on demand |
+| `bt_uart` / `bluetooth_in` | 5 / 6 | Receives packets and feeds buffered stereo PCM to I²S |
+| `bt_audio` on WROOM | 5 | Buffers phone PCM, sends UART packets and waits for acknowledgments |
+
+## Inter-Task Communication
+
+```mermaid
+flowchart LR
+    Buttons["Button task"] -->|"Action queue"| Playlist["Playlist task"]
+    Playlist -->|"Start or stop"| Reader["MP3 reader"]
+    Reader -->|"Stream buffer"| Decoder["MP3 decoder"]
+    Decoder -->|"Snapshot queue"| OLED["LVGL task"]
+    Decoder -->|"PCM via I²S"| Amp["Amplifier"]
+    UART["Bluetooth UART reader"] -->|"PCM queue"| BT["Bluetooth output task"]
+    BT -->|"PCM via I²S"| Amp
 ```
 
-COM3 is the WROOM and COM8 is the S3 on the demo laptop. Close the USB Library
-bridge before uploading to COM8. Check `pio device list` if the ports change.
+*Figure 2. Queues carry button events, display snapshots, and Bluetooth packets. A stream buffer carries MP3 bytes.*
 
-Unplug both boards and add these connections. Keep the amplifier's BCLK,
-LRC and DIN on the S3 and its VIN on the WROOM's V5.
+A Wi-Fi event group tracks whether the station has an IP address. Short critical sections protect shared catalog metadata. Audio code uses a completion semaphore to coordinate the local or USB reader with its decoder.
 
-| ESP32-S3 | ESP32-WROOM | Signal direction |
-| --- | --- | --- |
-| GPIO7 | G32 | Acknowledgements from S3 |
-| GPIO17 | G26 | Audio and pairing status from WROOM |
-| GPIO18 | G13 | Receiver enable from S3 |
-| GND | GND | Shared ground |
+## State Machine
 
-Remove the old jumpers from GPIO15 to G25 and GPIO16 to G14 before upgrading
-from the clocked Bluetooth link. The amplifier gets its clocks from GPIO4
-and GPIO5.
+```mermaid
+stateDiagram-v2
+    [*] --> Ready
+    Ready --> Loading: Start a track
+    Loading --> Playing: PCM reaches output
+    Playing --> Paused: Middle tap in track mode
+    Paused --> Playing: Middle tap in track mode
+    Playing --> Buffering: Streaming data runs low
+    Buffering --> Playing: Data refills
+    Playing --> Loading: Next track
+    Loading --> Ready: Track open fails
+    Playing --> Ready: Stop or change source
+```
 
-Power both boards over USB. Select **BT IN** on the OLED, pair your phone
-with **Pocket Player** in Bluetooth settings, and play a song from the phone.
-The OLED shows **PAIRED** while the phone is connected and **PLAYING** when
-the S3 detects incoming audio.
-The phone controls what plays. Use the player's volume buttons in **V** mode.
+*Figure 3. Simplified MP3 playback states. Bluetooth uses separate Pair Phone, Paired and Playing indicators.*
 
-### Track slots
+## Repository Structure
 
-Use these numbered filenames for SPIFFS. USB also recognizes them and uses the
-matching built-in titles and artwork. Missing slots are skipped. Both music
-folders are Git-ignored.
-
-| File | Title |
+| Path | Purpose |
 | --- | --- |
-| `track01.mp3` | Risk It All |
-| `track02.mp3` | Baby 123 |
-| `track03.mp3` | Closer |
-| `track04.mp3` | Na Para Bang |
-| `track05.mp3` | Alabang |
-| `track06.mp3` | Eyes Can't Lie |
-| `track07.mp3` | Dahon Na Laya |
+| [src/](src/) and [include/](include/) | Player, drivers, catalogs and board pin definitions |
+| [tools/usb_library.py](tools/usb_library.py) | Laptop-side USB catalog and MP3 streaming bridge |
+| [platformio.ini](platformio.ini) | Build profiles for the S3 player and Classic receiver |
+| [partitions.s3.csv](partitions.s3.csv) | S3 flash layout, including its 13 MiB music partition |
+| [docs/readme/](docs/readme/) | README artwork and icons |
 
-## Cloud playback test
+## Getting Started
 
-Add MP3s you have permission to host to the top level of `main` in the
-[`pocket-player-demo` repository](https://github.com/xavieryyyyyy/pocket-player-demo).
-The player checks GitHub on the first Wi-Fi connection in Cloud mode, then
-at most once every two minutes while idle or between tracks. It supports nine
-additional filenames alongside the six built-in entries. If GitHub is
-unreachable, the player keeps its last catalog. No firmware upload is needed
-for these library changes.
+Install PlatformIO, wire the boards using the pin table, and use `pio device list` to identify the ports. Use the S3 USB-to-UART socket for logs and firmware uploads when the native USB socket is in use by the bridge.
 
-1. Copy `include/wifi_credentials.example.h` to `include/wifi_credentials.h`.
-2. Set the network name and password in the copy. Use a 2.4 GHz network or hotspot.
-   Git ignores the copy.
-3. Run `pio run -e esp32dev -t clean` after creating the credentials file for the first time.
-4. With the SD adapter disconnected, upload with `pio run -e esp32dev -t upload`, then run
-   `pio device monitor -b 115200`. Look for `Wi-Fi connected` and `First audio frame queued`,
-   then listen for the track through the amplifier.
+- **SPIFFS:** Create `data/` and add MP3s named `track01.mp3` through `track07.mp3`. The built-in playlist supplies their labels and artwork. The demo library uses 48 kbps mono files. [Track mapping](src/player_playlist.c)
+- **Cloud:** Copy [the credentials template](include/wifi_credentials.example.h) to `include/wifi_credentials.h` and fill in your 2.4 GHz Wi-Fi details. The local copy is Git-ignored. The demo catalog comes from the [Pocket Player media repository](https://github.com/xavieryyyyyy/pocket-player-demo).
+- **USB:** Put MP3s in `usb-music/`, connect the S3's native USB socket, and run `python tools/usb_library.py` in an environment with PySerial. Normal filenames work in nine slots alongside seven reserved numbered slots.
+- **Bluetooth:** Flash the Classic, connect the board-to-board link, select **BT IN**, and pair with **Pocket Player** on the phone.
 
-The player uses HTTP 206 to skip embedded metadata. If the hosted file changes,
-its version no longer matches and the server sends the new MP3 in full with HTTP 200.
-The OLED shows `OFFLINE` while Wi-Fi is unavailable, `LOADING` when a track starts,
-and `BUFFERING` while a playing track waits for more audio data.
-If a stream drops, the player tries to resume at the next byte of the same file.
-If the server cannot resume the same file, tap Middle in track mode to play it again.
+## Building the Project
 
-## Controls and lab check
+```powershell
+pio run -e esp32s3
+pio run -e esp32_bt_receiver
+pio run -e esp32s3 -t upload
+pio run -e esp32_bt_receiver -t upload
+pio run -e esp32s3 -t uploadfs
+```
 
-Wire each button between its pin and ground. Left uses GPIO32, Middle GPIO33, and Right GPIO13.
-Double-click Middle to switch between `VOLUME` and `TRACK`.
+Specify `--upload-port` for the corresponding board when both are connected. On the demo laptop, the Classic used COM3, the S3 USB-to-UART socket used COM10, and the S3 native USB socket used COM8. The `uploadfs` command replaces the S3 music partition with `data/`. Close any monitor or USB bridge using the selected port before uploading.
 
-| OLED mode | Left and Right | Middle tap |
+## Running the Wokwi Simulation
+
+The repository documents a physical two-board build. It includes no Wokwi circuit or simulation recording. Figure 1 and the pin table document the hardware connections for the board demo.
+
+## Unit Testing
+
+Local host checks covered mode switching, cancellation of pending reads, and PCM output comparisons using the same inputs. Those checks were run as development harnesses. This repository does not currently ship a repeatable PlatformIO unit-test suite.
+
+## Static Code Analysis
+
+A completed `pio check` run and findings record are pending. The firmware build and flash verification are recorded separately below.
+
+## Functional Verification
+
+| Check | Expected | Recorded observation |
 | --- | --- | --- |
-| `VOLUME` | Adjust by 1% or hold to repeat | Mute or unmute |
-| `TRACK` | Previous or next track | Play, pause, or resume |
+| Flash the Classic and S3 | Both images boot | Boot fingerprints matched the uploaded images. The receiver reported ready and the S3 started LVGL. |
+| Restore offline library | SPIFFS mounts with the demo image | The image contained seven MP3s, the flash hash verified, and Pocket Player booted without a SPIFFS mount error. |
+| Demonstrate local playback | Audible sound, next/previous artwork, pause/resume and mute | Use the physical demo to verify the rebuilt assembly end to end. |
+| Demonstrate the other modes | Cloud streams, USB sees laptop tracks, and Bluetooth plays phone audio | Repeat on the rebuilt assembly with the matching source active. |
 
-1. At startup, confirm `Risk It All`, `01/06`, and `VOL 20%` on the OLED.
-2. In track mode, tap Right while the song plays. Check that the title, artwork,
-   and track number change, and the timer starts again from zero. Tap Left to return.
-3. Tap Middle to pause. Wait a few seconds and tap again to verify that the audio
-   and timer resume from the same spot.
-4. In volume mode, mute, adjust the volume, then unmute. Confirm that playback
-   returns at the percentage displayed next to `MUTED`.
+**Demo sequence.** Select SPIFFS and play **Risk It All**. Pause and resume, skip forward and back, then double-click Middle to demonstrate volume and mute. Show the OLED feedback at each step. Then demonstrate Cloud, USB, and Bluetooth as extensions.
 
-# Pin(s) Diagram
+## Engineering Decisions
 
-<div align="center">
+- **Shared audio output.** Every mode uses the same volume and I²S output code. The MAX98357A converts digital audio into a signal that drives the speaker.
+- **Separate sources from decode.** Read-ahead absorbs short transport stalls. SPIFFS uses a smaller buffer because flash reads are local.
+- **Keep controls responsive.** Network opens and catalog scans run in background tasks. The OLED can show the selected source while its audio is loading.
+- **Check transport integrity.** Bluetooth PCM packets are checked using a CRC and acknowledged over UART. Cloud playback can resume from a byte offset when the server confirms the same file.
 
-#### SD-CARD
-| Pin Name           | Pin Number |
-| :----------------: | :--------: |
-| PIN_NUM_MOSI       | 23         |
-| PIN_NUM_MISO       | 19         |
-| PIN_NUM_CLK or SCK | 18         |
-| PIN_NUM_CS         | 5          |
+## Limitations
 
-#### AMPLIFIER
-| Pin Name         | Pin Number        |
-| :--------------: | :---------------: |
-| LRC(LRCLK or WS) | 25                |
-| BCLK             | 27                |
-| DIN              | 26                |
-| GND              | GND (ESP32)       |
-| VIN              | 5V or Vin (ESP32) |
+Bluetooth requires the Classic receiver board. USB mode needs the laptop bridge running. Cloud requires Wi-Fi and the hosted files. The supplied hardware illustration is a concept. This README does not include a finished-system photograph.
 
-</div>
+## Future Improvements
 
-# References
-#### SD-Card SPI Implementation
-- https://docs.espressif.com/projects/esp-idf/en/latest/esp32/api-reference/storage/fatfs.html
+Add a labeled photo or short recording of the working assembly, automate host regression tests, and record end-to-end results for all playback modes after reassembly.
 
-#### MP3 Decoder
-- https://github.com/lieff/minimp3
+## References and Acknowledgments
+
+- [Original group repository](https://github.com/REGINE-BERMUDO/ESP32_Audio_Player), the starting point for Pocket Player.
+- Audio Player reference chapter in *Developing IoT Projects with ESP32*, second edition. [Reference implementation](https://github.com/PacktPublishing/Developing-IoT-Projects-with-ESP32-2nd-edition/tree/main/ch5/audio_player)
+- [ESP-IDF](https://github.com/espressif/esp-idf), [PlatformIO](https://platformio.org/), [LVGL](https://github.com/lvgl/lvgl), [minimp3](https://github.com/lieff/minimp3), and [PySerial](https://github.com/pyserial/pyserial).
+- [Lucide](https://lucide.dev/) icons, [Shields.io](https://shields.io/) badges, and [layout mockup](docs/readme/layout-mockup.png). The header uses an AI-generated hardware concept. The handout's README outline informed the section structure.
