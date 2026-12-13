@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="440" viewBox="0 0 1080 440" role="img" aria-labelledby="title desc">
+  <title id="title">Pocket Player hardware overview</title>
+  <desc id="desc">The ESP32 Classic receives phone audio and sends PCM by UART to the ESP32-S3. The S3 drives an OLED over I²C, reads three buttons, and sends I²S audio to the MAX98357A amplifier. The amplifier drives the speaker.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
+      <path d="M1 1l6 3-6 3" fill="none" stroke="#ddd" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <rect width="1080" height="440" rx="18" fill="#111"/>
+  <g font-family="Inter, system-ui, sans-serif" fill="#fff">
+    <path d="M48 56h12l6-11 8 23 8-20 6 8h12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="115" y="65" font-size="30" font-weight="700">Pocket Player</text>
+    <text x="48" y="103" font-size="18" fill="#ccc">Hardware block diagram</text>
+    <path d="M48 127h984" stroke="#555"/>
+
+    <g fill="#1c1c1c" stroke="#888" stroke-width="1.5">
+      <rect x="48" y="274" width="199" height="84" rx="9"/>
+      <rect x="344" y="274" width="199" height="84" rx="9" stroke="#eee"/>
+      <rect x="640" y="274" width="182" height="84" rx="9"/>
+      <rect x="896" y="274" width="136" height="84" rx="9"/>
+      <rect x="344" y="151" width="199" height="57" rx="9"/>
+      <rect x="640" y="151" width="182" height="57" rx="9"/>
+    </g>
+    <g text-anchor="middle" font-size="20" font-weight="700">
+      <text x="147.5" y="310">ESP32 Classic</text>
+      <text x="443.5" y="310">ESP32-S3</text>
+      <text x="731" y="310">MAX98357A</text>
+      <text x="964" y="310">Speaker</text>
+      <text x="443.5" y="187">SSD1306 OLED</text>
+      <text x="731" y="187">Three buttons</text>
+    </g>
+    <g text-anchor="middle" font-size="15" fill="#ccc">
+      <text x="147.5" y="335">Bluetooth receiver</text>
+      <text x="443.5" y="335">Playback and control</text>
+      <text x="731" y="335">Digital amplifier</text>
+      <text x="964" y="335">Wired output</text>
+      <text x="295.5" y="303">UART</text>
+      <text x="591.5" y="303">I²S</text>
+      <text x="859" y="303">SPK</text>
+      <text x="462" y="246" text-anchor="start">I²C</text>
+      <text x="602" y="243">GPIO</text>
+    </g>
+    <g fill="none" stroke="#ddd" stroke-width="1.8" marker-end="url(#arrow)">
+      <path d="M253 320h82"/>
+      <path d="M549 320h82"/>
+      <path d="M828 320h59"/>
+      <path d="M443.5 268v-52"/>
+      <path d="M731 214v43H554v12"/>
+    </g>
+    <text x="48" y="409" font-size="16" fill="#ccc">Arrows show signal flow. See the pin table for power, ground and wiring.</text>
+  </g>
+</svg>

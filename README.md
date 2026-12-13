@@ -1,8 +1,6 @@
 # Pocket Player
 
-![Pocket Player concept illustration with two ESP32 boards, a display, three buttons and a speaker](docs/readme/pocket-player.png)
-
-<sub>Concept illustration. See the pin table for the actual circuit.</sub>
+![Pocket Player hardware block diagram showing the Bluetooth receiver, ESP32-S3, OLED, buttons, amplifier and speaker](docs/readme/pocket-player.svg)
 
 ![ESP32-S3 hardware](https://img.shields.io/badge/ESP32--S3-181818?logo=espressif&logoColor=white)
 ![ESP-IDF firmware](https://img.shields.io/badge/ESP--IDF-181818?logo=espressif&logoColor=white)
@@ -199,7 +197,7 @@ A completed `pio check` run and findings record are pending. The firmware build 
 
 ## Limitations
 
-Bluetooth requires the Classic receiver board. USB mode needs the laptop bridge running. Cloud requires Wi-Fi and the hosted files. The supplied hardware illustration is a concept. This README does not include a finished-system photograph.
+Bluetooth requires the Classic receiver board. USB mode needs the laptop bridge running. Cloud requires Wi-Fi and the hosted files.
 
 ## Future Improvements
 
@@ -210,4 +208,4 @@ Add a labeled photo or short recording of the working assembly, automate host re
 - [Original group repository](https://github.com/REGINE-BERMUDO/ESP32_Audio_Player), the starting point for Pocket Player.
 - Audio Player reference chapter in *Developing IoT Projects with ESP32*, second edition. [Reference implementation](https://github.com/PacktPublishing/Developing-IoT-Projects-with-ESP32-2nd-edition/tree/main/ch5/audio_player)
 - [ESP-IDF](https://github.com/espressif/esp-idf), [PlatformIO](https://platformio.org/), [LVGL](https://github.com/lvgl/lvgl), [minimp3](https://github.com/lieff/minimp3), and [PySerial](https://github.com/pyserial/pyserial).
-- [Lucide](https://lucide.dev/) icons, [Shields.io](https://shields.io/) badges, and [layout mockup](docs/readme/layout-mockup.png). The header uses an AI-generated hardware concept. The handout's README outline informed the section structure.
+- [Lucide](https://lucide.dev/) icons and [Shields.io](https://shields.io/) badges. The handout's README outline informed the section structure.
