@@ -1,0 +1,27 @@
+> pio test -e usb_host
+
+Verbosity level can be increased via `-v, -vv, or -vvv` option
+Collected 1 tests
+
+Processing * in usb_host environment
+--------------------------------------------------------------------------------
+test_catalog_encodes_title_mask_and_duration	[PASSED]
+test_catalog_truncates_titles_on_utf8_boundary	[PASSED]
+test_rescan_preserves_slot_when_song_added	[PASSED]
+test_scan_preserves_reserved_slot_and_sorts_normal_names	[PASSED]
+test_audio_bounds_keep_file_with_truncated_tag	[PASSED]
+test_audio_bounds_keep_untagged_file	[PASSED]
+test_audio_bounds_skip_tag_and_footer	[PASSED]
+test_duration_estimates_unindexed_cbr_track	[PASSED]
+test_frame_rejects_non_mp3_header	[PASSED]
+test_syncsafe_size_rejects_high_bit	[PASSED]
+test_syncsafe_size_uses_seven_bits_per_byte	[PASSED]
+test_title_falls_back_to_id3v1	[PASSED]
+test_title_reads_id3v23_frame	[PASSED]
+-------------------- usb_host:* [PASSED] Took 0.26 seconds --------------------
+
+=================================== SUMMARY ===================================
+Environment    Test    Status    Duration
+-------------  ------  --------  ------------
+usb_host       *       PASSED    00:00:00.264
+================= 13 test cases: 13 succeeded in 00:00:00.264 =================

@@ -167,20 +167,15 @@ Specify `--upload-port` for the corresponding board when both are connected. On 
 
 ## Unit Testing
 
-Run the USB bridge tests from the repository root on a computer with Python installed. The tests use synthetic MP3 headers and temporary folders, so they need neither music files nor connected boards.
+Run the USB bridge tests from the repository root with PlatformIO. The `usb_host` profile runs the Python tests on your computer using synthetic MP3 headers and temporary folders.
 
 ```powershell
-python -m unittest discover -s test -v
+pio test -e usb_host
 ```
 
 All 13 host tests passed. They cover tag parsing, audio offsets, duration estimation, reserved track slots, catalog updates, and UTF-8 title boundaries in the Python bridge. Physical output and firmware behavior are checked separately.
 
-<details>
-<summary>View unit-test output</summary>
-
-![Captured unittest output showing 13 USB bridge tests passed](docs/readme/unit-testing.png)
-
-</details>
+[PlatformIO unit-test output](docs/readme/pio-test.txt)
 
 ## Static Code Analysis
 
@@ -198,12 +193,7 @@ Both profiles passed the high-severity gate. The summary reported **0 high, 0 me
 | `constVariablePointer` in the Cloud catalog | Made the JSON flag pointer read-only. |
 | `unusedFunction` in firmware entry points and profile-specific code | ESP-IDF calls `app_main`. CMake selects different source files for the receiver and the player. These reports need to be interpreted in the context of the target build. |
 
-<details>
-<summary>View static-analysis summary</summary>
-
-![Captured PlatformIO Cppcheck summary for the ESP32-S3 and Classic receiver profiles](docs/readme/static-analysis.png)
-
-</details>
+[PlatformIO static-analysis output](docs/readme/pio-check.txt)
 
 ## Functional Verification
 
