@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1080" height="520" viewBox="0 0 1080 520" role="img" aria-labelledby="title desc">
-  <title id="title">Pocket Player ? Hardware and playback sources</title>
-  <desc id="desc">Four playback sources share one ESP32-S3 output. The ESP32 Classic transfers Bluetooth PCM by UART. The S3 drives the OLED over I?C and the MAX98357A over I?S. Three buttons connect to GPIO and the amplifier drives the speaker.</desc>
+  <title id="title">Pocket Player &#183; Hardware and playback sources</title>
+  <desc id="desc">Four playback sources share one ESP32-S3 output. The ESP32 Classic transfers Bluetooth PCM by UART. The S3 drives the OLED over I&#178;C and the MAX98357A over I&#178;S. Three buttons connect to GPIO and the amplifier drives the speaker.</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
       <path d="M1 1l6 3-6 3" fill="none" stroke="#c5c5c5" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
@@ -54,10 +54,10 @@
     </g>
     <g font-size="14" fill="#c5c5c5">
       <text x="94" y="339">Phone audio receiver</text><text x="387" y="339">Playback and control</text>
-      <text x="679" y="339">I?S amplifier</text>
+      <text x="679" y="339">I&#178;S amplifier</text>
       <text x="40" y="270" font-size="19" font-weight="650" fill="#fff">Hardware signal flow</text>
-      <text x="280" y="310">UART</text><text x="581" y="310">I?S</text><text x="849" y="310">SPK</text>
-      <text x="456" y="390">I?C</text><text x="583" y="379">GPIO</text>
+      <text x="280" y="310">UART</text><text x="581" y="310">I&#178;S</text><text x="849" y="310">SPK</text>
+      <text x="456" y="390">I&#178;C</text><text x="583" y="379">GPIO</text>
       <text x="66" y="493">See the pin table for wiring and the verification sections for terminal evidence.</text>
     </g>
     <g fill="none" stroke="#c5c5c5" stroke-width="1.7" marker-end="url(#arrow)">
