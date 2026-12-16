@@ -7,7 +7,7 @@
 ![PlatformIO build](https://img.shields.io/badge/PlatformIO-181818?logo=platformio&logoColor=white)
 ![LVGL 9.4 display](https://img.shields.io/badge/LVGL-9.4-181818)
 
-[Playback modes](#features) · [Wiring](#pin-configuration) · [Setup](#getting-started) · [Verification](#unit-testing) · [Development log](docs/development-log.md)
+[Playback modes](#features) · [Wiring](#pin-configuration) · [FreeRTOS](#freertos-architecture) · [Setup](#getting-started) · [Verification](#unit-testing) · [Development log](docs/development-log.md)
 
 ## Project Overview
 
@@ -57,6 +57,10 @@ flowchart LR
 
 Blocking reads and decoding run in separate tasks. The UI task owns LVGL and OLED updates. Catalog workers handle slow lookups off the controls task.
 
+![FreeRTOS tasks grouped by ESP32-S3 core 0, core 1, or no explicit affinity, with the Classic Bluetooth sender shown separately](docs/readme/freertos-tasks.svg)
+
+*Figure 2. The reader and decoder use different S3 cores. The MP3 and Bluetooth task pairs run when their source is selected.*
+
 ## Hardware / Simulated Components
 
 | Hardware | Role |
@@ -101,38 +105,17 @@ In the demonstrated split-power setup, **WROOM V5 feeds MAX98357A VIN**. Connect
 
 ## Inter-Task Communication
 
-```mermaid
-flowchart LR
-    Buttons["Button task"] -->|"Action queue"| Playlist["Playlist task"]
-    Playlist -->|"Start or stop"| Reader["MP3 reader"]
-    Reader -->|"Stream buffer"| Decoder["MP3 decoder"]
-    Decoder -->|"Snapshot queue"| OLED["LVGL task"]
-    Decoder -->|"PCM via I²S"| Amp["Amplifier"]
-    UART["Bluetooth UART reader"] -->|"PCM queue"| BT["Bluetooth output task"]
-    BT -->|"PCM via I²S"| Amp
-```
+![Four FreeRTOS data paths showing what the action queue, MP3 stream buffer, snapshot queue, and stereo PCM queue carry](docs/readme/freertos-ipc.svg)
 
-*Figure 2. Queues carry button events, display snapshots, and Bluetooth packets. A stream buffer carries MP3 bytes.*
+*Figure 3. The playlist task starts or stops playback in response to button events. The decoder publishes the latest playback snapshot for the OLED.*
 
 A Wi-Fi event group tracks whether the station has an IP address. Short critical sections protect shared catalog metadata. Audio code uses a completion semaphore to coordinate the local or USB reader with its decoder.
 
 ## State Machine
 
-```mermaid
-stateDiagram-v2
-    [*] --> Ready
-    Ready --> Loading: Start a track
-    Loading --> Playing: PCM reaches output
-    Playing --> Paused: Middle tap in track mode
-    Paused --> Playing: Middle tap in track mode
-    Playing --> Buffering: Streaming data runs low
-    Buffering --> Playing: Data refills
-    Playing --> Loading: Next track
-    Loading --> Ready: Track open fails
-    Playing --> Ready: Stop or change source
-```
+![Simplified playback states showing when MP3 playback loads, plays, pauses, or buffers, and when Bluetooth waits for a phone, pairs, or plays](docs/readme/playback-states.svg)
 
-*Figure 3. Simplified MP3 playback states. Bluetooth uses separate Pair Phone, Paired and Playing indicators.*
+*Figure 4. In track mode, tap Middle to pause or resume an MP3. Bluetooth playback follows the phone.*
 
 ## Repository Structure
 
