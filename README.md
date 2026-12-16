@@ -1,17 +1,17 @@
 # Pocket Player
 
-![Pocket Player hardware block diagram showing the Bluetooth receiver, ESP32-S3, OLED, buttons, amplifier and speaker](docs/readme/pocket-player.svg)
+![Pocket Player overview with four playback sources and a labeled hardware signal path](docs/readme/pocket-player.svg)
 
 ![ESP32-S3 hardware](https://img.shields.io/badge/ESP32--S3-181818?logo=espressif&logoColor=white)
 ![ESP-IDF firmware](https://img.shields.io/badge/ESP--IDF-181818?logo=espressif&logoColor=white)
 ![PlatformIO build](https://img.shields.io/badge/PlatformIO-181818?logo=platformio&logoColor=white)
 ![LVGL 9.4 display](https://img.shields.io/badge/LVGL-9.4-181818)
 
-[Playback modes](#features) · [Wiring](#pin-configuration) · [Setup](#getting-started) · [Verification](#unit-testing)
+[Playback modes](#features) · [Wiring](#pin-configuration) · [Setup](#getting-started) · [Verification](#unit-testing) · [Development log](docs/development-log.md)
 
 ## Project Overview
 
-Pocket Player extends our group's ESP32 MP3 player with onboard storage, Wi-Fi streaming, a laptop library, and Bluetooth audio. The ESP32-S3 runs playback, the OLED and the controls. An ESP32 Classic receives phone audio, and a MAX98357A drives the shared speaker.
+Pocket Player grew out of our group's SD-card MP3 player. It now plays from onboard flash, Wi-Fi, a laptop, or a Bluetooth phone. The ESP32-S3 runs playback, the OLED, and the controls. An ESP32 Classic handles phone audio, and a MAX98357A drives the speaker in every mode.
 
 ## Features
 
@@ -143,6 +143,7 @@ stateDiagram-v2
 | [platformio.ini](platformio.ini) | Build profiles for the S3 player and Classic receiver |
 | [partitions.s3.csv](partitions.s3.csv) | S3 flash layout, including its 13 MiB music partition |
 | [docs/readme/](docs/readme/) | README artwork and icons |
+| [docs/development-log.md](docs/development-log.md) | Problems, fixes, and the checks used during development |
 
 ## Getting Started
 
@@ -216,17 +217,21 @@ Both profiles passed the high-severity gate. The summary reported **0 high, 0 me
 | --- | --- | --- |
 | Flash the Classic and S3 | Both images boot | Boot fingerprints matched the uploaded images. The receiver reported ready and the S3 started LVGL. |
 | Restore offline library | SPIFFS mounts with the demo image | The image contained seven MP3s, the flash hash verified, and Pocket Player booted without a SPIFFS mount error. |
-| Demonstrate local playback | Audible sound, next/previous artwork, pause/resume and mute | Use the physical demo to verify the rebuilt assembly end to end. |
-| Demonstrate the other modes | Cloud streams, USB sees laptop tracks, and Bluetooth plays phone audio | Repeat on the rebuilt assembly with the matching source active. |
+| Demonstrate local playback | Audible sound, artwork updates, pause/resume, and mute | End-to-end reassembly demo pending. |
+| Demonstrate the other modes | Cloud streams, USB sees laptop tracks, and Bluetooth plays phone audio | Reassembly smoke test pending for each source. |
 
 **Demo sequence.** Select SPIFFS and play **Risk It All**. Pause and resume, skip forward and back, then double-click Middle to demonstrate volume and mute. Show the OLED feedback at each step. Then demonstrate Cloud, USB, and Bluetooth as extensions.
 
 ## Engineering Decisions
 
-- **Shared audio output.** Every mode uses the same volume and I²S output code. The MAX98357A converts digital audio into a signal that drives the speaker.
-- **Separate sources from decode.** Read-ahead absorbs short transport stalls. SPIFFS uses a smaller buffer because flash reads are local.
-- **Keep controls responsive.** Network opens and catalog scans run in background tasks. The OLED can show the selected source while its audio is loading.
-- **Check transport integrity.** Bluetooth PCM packets are checked using a CRC and acknowledged over UART. Cloud playback can resume from a byte offset when the server confirms the same file.
+| Problem we saw | Change | How we checked it |
+| --- | --- | --- |
+| The OLED responded slowly during network or USB work. | Moved connection setup and catalog scans off the controls task. | A host harness exercised mode changes during pending scans, rapid skips, and automatic next-track playback. |
+| The laptop library showed stale counts, generic titles, or missing lengths. | Added live catalog scans, ID3 title parsing, and duration estimates. | The PlatformIO host run passed 13 bridge tests. [Unit testing](#unit-testing) |
+| Bluetooth paired while the speaker stayed silent or sounded distorted. | Restored shared ground, sent checked stereo PCM over UART, and used the S3’s shared I²S output. | The host comparison matched the SPIFFS digital output for identical PCM samples. Speaker playback requires a physical check. |
+| SPIFFS failed to mount after the boards were reassembled. | Restored the seven-song partition through the S3’s USB-to-UART port when the native port was busy. | The flash hash verified, and the next boot completed without the mount error. |
+
+The development log follows the build from the first SD timeout and garbled OLED text through the final terminal checks. [Development log and evidence index](docs/development-log.md)
 
 ## Limitations
 

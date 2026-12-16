@@ -1,52 +1,68 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="440" viewBox="0 0 1080 440" role="img" aria-labelledby="title desc">
-  <title id="title">Pocket Player hardware overview</title>
-  <desc id="desc">The ESP32 Classic receives phone audio and sends PCM by UART to the ESP32-S3. The S3 drives an OLED over I²C, reads three buttons, and sends I²S audio to the MAX98357A amplifier. The amplifier drives the speaker.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="520" viewBox="0 0 1080 520" role="img" aria-labelledby="title desc">
+  <title id="title">Pocket Player ? Hardware and playback sources</title>
+  <desc id="desc">Four playback sources share one ESP32-S3 output. The ESP32 Classic transfers Bluetooth PCM by UART. The S3 drives the OLED over I?C and the MAX98357A over I?S. Three buttons connect to GPIO and the amplifier drives the speaker.</desc>
   <defs>
     <marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="4" orient="auto">
-      <path d="M1 1l6 3-6 3" fill="none" stroke="#ddd" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M1 1l6 3-6 3" fill="none" stroke="#c5c5c5" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round"/>
     </marker>
+    <g id="wave"><path d="M2 10v3" /><path d="M6 6v11" /><path d="M10 3v18" /><path d="M14 8v7" /><path d="M18 5v13" /><path d="M22 10v3" /></g>
+    <g id="processor"><rect width="16" height="16" x="4" y="4" rx="2" /><rect width="6" height="6" x="9" y="9" rx="1" /><path d="M15 2v2" /><path d="M15 20v2" /><path d="M2 15h2" /><path d="M2 9h2" /><path d="M20 15h2" /><path d="M20 9h2" /><path d="M9 2v2" /><path d="M9 20v2" /></g>
+    <g id="screen"><rect width="20" height="14" x="2" y="3" rx="2" /><line x1="8" x2="16" y1="21" y2="21" /><line x1="12" x2="12" y1="17" y2="21" /></g>
+    <g id="sound"><path d="M11 4.702a.705.705 0 0 0-1.203-.498L6.413 7.587A1.4 1.4 0 0 1 5.416 8H3a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h2.416a1.4 1.4 0 0 1 .997.413l3.383 3.384A.705.705 0 0 0 11 19.298z" /><path d="M16 9a5 5 0 0 1 0 6" /><path d="M19.364 18.364a9 9 0 0 0 0-12.728" /></g>
+    <g id="check"><path d="M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2" /><path d="M6.453 15h11.094" /><path d="M8.5 2h7" /></g>
+    <g id="buttons"><path d="m3 17 2 2 4-4" /><path d="m3 7 2 2 4-4" /><path d="M13 6h8" /><path d="M13 12h8" /><path d="M13 18h8" /></g>
+    <g id="radio"><path d="m7 7 10 10-5 5V2l5 5L7 17" /></g>
+    <g id="storage"><line x1="22" x2="2" y1="12" y2="12" /><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" /><line x1="6" x2="6.01" y1="16" y2="16" /><line x1="10" x2="10.01" y1="16" y2="16" /></g>
+    <g id="cloud"><path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z" /></g>
+    <g id="usb"><circle cx="10" cy="7" r="1" /><circle cx="4" cy="20" r="1" /><path d="M4.7 19.3 19 5" /><path d="m21 3-3 1 2 2Z" /><path d="M9.26 7.68 5 12l2 5" /><path d="m10 14 5 2 3.5-3.5" /><path d="m18 12 1-1 1 1-1 1Z" /></g>
   </defs>
-  <rect width="1080" height="440" rx="18" fill="#111"/>
-  <g font-family="Inter, system-ui, sans-serif" fill="#fff">
-    <path d="M48 56h12l6-11 8 23 8-20 6 8h12" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
-    <text x="115" y="65" font-size="30" font-weight="700">Pocket Player</text>
-    <text x="48" y="103" font-size="18" fill="#ccc">Hardware block diagram</text>
-    <path d="M48 127h984" stroke="#555"/>
+  <rect width="1080" height="520" rx="20" fill="#111111"/>
+  <g font-family="Inter, system-ui, sans-serif" fill="#ffffff">
+    <rect x="40" y="36" width="58" height="58" rx="12" fill="#ffffff"/>
+    <use href="#wave" transform="translate(51 47) scale(1.5)" fill="none" stroke="#111111" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="116" y="69" font-size="35" font-weight="700">Pocket Player</text>
+    <text x="117" y="93" font-size="16" fill="#c5c5c5">ESP32 audio player</text>
+    <path d="M40 124H1040" stroke="#505050"/>
+    <text x="40" y="157" font-size="19" font-weight="650">Playback sources</text>
 
-    <g fill="#1c1c1c" stroke="#888" stroke-width="1.5">
-      <rect x="48" y="274" width="199" height="84" rx="9"/>
-      <rect x="344" y="274" width="199" height="84" rx="9" stroke="#eee"/>
-      <rect x="640" y="274" width="182" height="84" rx="9"/>
-      <rect x="896" y="274" width="136" height="84" rx="9"/>
-      <rect x="344" y="151" width="199" height="57" rx="9"/>
-      <rect x="640" y="151" width="182" height="57" rx="9"/>
+    <g fill="#202020" stroke="#515151">
+      <rect x="40" y="174" width="235" height="58" rx="9"/>
+      <rect x="295" y="174" width="235" height="58" rx="9"/>
+      <rect x="550" y="174" width="235" height="58" rx="9"/>
+      <rect x="805" y="174" width="235" height="58" rx="9"/>
+      <rect x="40" y="286" width="225" height="72" rx="9"/>
+      <rect x="333" y="286" width="224" height="72" rx="9" stroke="#c5c5c5"/>
+      <rect x="625" y="286" width="210" height="72" rx="9"/>
+      <rect x="900" y="286" width="140" height="72" rx="9"/>
+      <rect x="333" y="408" width="224" height="53" rx="9"/>
+      <rect x="625" y="408" width="210" height="53" rx="9"/>
     </g>
-    <g text-anchor="middle" font-size="20" font-weight="700">
-      <text x="147.5" y="310">ESP32 Classic</text>
-      <text x="443.5" y="310">ESP32-S3</text>
-      <text x="731" y="310">MAX98357A</text>
-      <text x="964" y="310">Speaker</text>
-      <text x="443.5" y="187">SSD1306 OLED</text>
-      <text x="731" y="187">Three buttons</text>
+    <g fill="none" stroke="#eeeeee" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+      <use href="#storage" x="57" y="191"/><use href="#cloud" x="312" y="191"/>
+      <use href="#usb" x="567" y="191"/><use href="#radio" x="822" y="191"/>
+      <use href="#radio" x="57" y="310"/><use href="#processor" x="350" y="310"/>
+      <use href="#wave" x="642" y="310"/><use href="#sound" x="918" y="310"/>
+      <use href="#screen" x="350" y="422"/><use href="#buttons" x="642" y="422"/>
+      <use href="#check" transform="translate(40 479) scale(0.7)"/>
     </g>
-    <g text-anchor="middle" font-size="15" fill="#ccc">
-      <text x="147.5" y="335">Bluetooth receiver</text>
-      <text x="443.5" y="335">Playback and control</text>
-      <text x="731" y="335">Digital amplifier</text>
-      <text x="964" y="335">Wired output</text>
-      <text x="295.5" y="303">UART</text>
-      <text x="591.5" y="303">I²S</text>
-      <text x="859" y="303">SPK</text>
-      <text x="462" y="246" text-anchor="start">I²C</text>
-      <text x="602" y="243">GPIO</text>
+    <g font-size="17" font-weight="650">
+      <text x="94" y="209">SPIFFS</text><text x="349" y="209">Cloud</text>
+      <text x="604" y="209">USB Library</text><text x="859" y="209">Bluetooth In</text>
+      <text x="94" y="317">ESP32 Classic</text><text x="387" y="317">ESP32-S3</text>
+      <text x="679" y="317">MAX98357A</text><text x="954" y="328">Speaker</text>
+      <text x="386" y="440">SSD1306 OLED</text><text x="678" y="440">Three buttons</text>
     </g>
-    <g fill="none" stroke="#ddd" stroke-width="1.8" marker-end="url(#arrow)">
-      <path d="M253 320h82"/>
-      <path d="M549 320h82"/>
-      <path d="M828 320h59"/>
-      <path d="M443.5 268v-52"/>
-      <path d="M731 214v43H554v12"/>
+    <g font-size="14" fill="#c5c5c5">
+      <text x="94" y="339">Phone audio receiver</text><text x="387" y="339">Playback and control</text>
+      <text x="679" y="339">I?S amplifier</text>
+      <text x="40" y="270" font-size="19" font-weight="650" fill="#fff">Hardware signal flow</text>
+      <text x="280" y="310">UART</text><text x="581" y="310">I?S</text><text x="849" y="310">SPK</text>
+      <text x="456" y="390">I?C</text><text x="583" y="379">GPIO</text>
+      <text x="66" y="493">See the pin table for wiring and the verification sections for terminal evidence.</text>
     </g>
-    <text x="48" y="409" font-size="16" fill="#ccc">Arrows show signal flow. See the pin table for power, ground and wiring.</text>
+    <g fill="none" stroke="#c5c5c5" stroke-width="1.7" marker-end="url(#arrow)">
+      <path d="M271 327H324"/><path d="M563 327H616"/><path d="M841 327H891"/>
+      <path d="M445 361V399"/><path d="M730 402V388H530V365"/>
+    </g>
   </g>
 </svg>
