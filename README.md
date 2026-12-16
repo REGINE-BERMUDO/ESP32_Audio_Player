@@ -175,6 +175,8 @@ pio test -e usb_host
 
 All 13 host tests passed. They cover tag parsing, audio offsets, duration estimation, reserved track slots, catalog updates, and UTF-8 title boundaries in the Python bridge. Physical output and firmware behavior are checked separately.
 
+![VS Code terminal showing pio test -e usb_host and all 13 tests passing](docs/readme/pio-test-terminal.png)
+
 [PlatformIO unit-test output](docs/readme/pio-test.txt)
 
 ## Static Code Analysis
@@ -192,6 +194,19 @@ Both profiles passed the high-severity gate. The summary reported **0 high, 0 me
 | `clarifyCalculation` in the Bluetooth receiver | Parenthesized the SBC mono bitmask before the conditional expression. |
 | `constVariablePointer` in the Cloud catalog | Made the JSON flag pointer read-only. |
 | `unusedFunction` in firmware entry points and profile-specific code | ESP-IDF calls `app_main`. CMake selects different source files for the receiver and the player. These reports need to be interpreted in the context of the target build. |
+
+![VS Code terminal showing both Cppcheck profiles passed with 135 low-severity findings and zero high or medium findings](docs/readme/pio-check-summary.png)
+
+<details>
+<summary>View the command and individual Cppcheck findings</summary>
+
+![VS Code terminal showing the pio check command and its initial findings](docs/readme/pio-check-command.png)
+
+![VS Code terminal showing the S3 check passing and the Classic receiver check starting](docs/readme/pio-check-s3.png)
+
+![VS Code terminal showing the Classic receiver findings](docs/readme/pio-check-receiver.png)
+
+</details>
 
 [PlatformIO static-analysis output](docs/readme/pio-check.txt)
 
