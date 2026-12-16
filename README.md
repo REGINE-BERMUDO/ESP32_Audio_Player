@@ -7,7 +7,7 @@
 ![PlatformIO build](https://img.shields.io/badge/PlatformIO-181818?logo=platformio&logoColor=white)
 ![LVGL 9.4 display](https://img.shields.io/badge/LVGL-9.4-181818)
 
-[Playback modes](#features) · [Wiring](#pin-configuration) · [FreeRTOS](#freertos-architecture) · [Setup](#getting-started) · [Verification](#unit-testing) · [Development log](docs/development-log.md)
+[Playback modes](#features) · [Circuit photos](#circuit-photos) · [Wiring](#pin-configuration) · [FreeRTOS](#freertos-architecture) · [Setup](#getting-started) · [Demo video](#demo-video) · [Verification](#unit-testing) · [Development log](docs/development-log.md)
 
 ## Project Overview
 
@@ -73,6 +73,14 @@ Blocking reads and decoding run in separate tasks. The UI task owns LVGL and OLE
 
 This is a physical adaptation of the Audio Player reference, which uses the ESP32-S3-BOX-Lite. The separate *Laboratory Activity 1* handout describes a Wokwi room monitor and buzzer. Its README structure informs this document.
 
+### Circuit photos
+
+| Overhead view | Side angle | Controls and speaker |
+| --- | --- | --- |
+| [![Overhead view of both ESP32 boards, the OLED, buttons, and wired speaker](docs/media/circuit-overhead.jpg)](docs/media/circuit-overhead.jpg) | [![Side view of the breadboard and its USB and speaker cables](docs/media/circuit-side.jpg)](docs/media/circuit-side.jpg) | [![Angled view of the three buttons, OLED, and speaker](docs/media/circuit-controls.jpg)](docs/media/circuit-controls.jpg) |
+
+The photos show the assembled breadboard from three angles. Use the pin table below to trace the connections.
+
 ## Pin Configuration
 
 Unplug both boards before wiring. Power each ESP32 from its own USB cable and join both grounds with the OLED and amplifier grounds.
@@ -126,6 +134,7 @@ A Wi-Fi event group tracks whether the station has an IP address. Short critical
 | [platformio.ini](platformio.ini) | Build profiles for the S3 player and Classic receiver |
 | [partitions.s3.csv](partitions.s3.csv) | S3 flash layout, including its 13 MiB music partition |
 | [docs/readme/](docs/readme/) | README artwork and icons |
+| [docs/media/](docs/media/) | Photos of the assembled circuit |
 | [docs/development-log.md](docs/development-log.md) | Problems, fixes, and the checks used during development |
 
 ## Getting Started
@@ -205,6 +214,12 @@ Both profiles passed the high-severity gate. The summary reported **0 high, 0 me
 
 **Demo sequence.** Select SPIFFS and play **Risk It All**. Pause and resume, skip forward and back, then double-click Middle to demonstrate volume and mute. Show the OLED feedback at each step. Then demonstrate Cloud, USB, and Bluetooth as extensions.
 
+### Demo video
+
+The recording shows the assembled player, its OLED and physical controls, and playback from a phone.
+
+https://github.com/user-attachments/assets/36c66e0a-0630-480a-bfbb-6d14cc91bad8
+
 ## Engineering Decisions
 
 | Problem we saw | Change | How we checked it |
@@ -222,7 +237,7 @@ Bluetooth requires the Classic receiver board. USB mode needs the laptop bridge 
 
 ## Future Improvements
 
-Add a labeled photo or short recording of the working assembly, automate host regression tests, and record end-to-end results for all playback modes after reassembly.
+Extend the host regression suite to cover firmware behavior and record end-to-end results for all four modes after reassembly.
 
 ## References and Acknowledgments
 
